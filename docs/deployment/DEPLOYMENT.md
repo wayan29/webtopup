@@ -427,7 +427,7 @@ Database restore is **not** automatic. Restore dumps only after an explicit revi
   - `GET /api/v2/categories/{id}`
   - `GET /api/v2/flash-sales/active`
   - `GET /api/v2/flash-sales/price/{productId}`
-  - `GET /api/v2/guest-transactions/check/{invoiceNumber}`
+  - `POST /api/v2/guest-transactions/check` with JSON fields `invoiceNumber` and `whatsapp`
   - `GET /api/v2/leaderboard`
   - `GET /api/v2/operators`
   - `GET /api/v2/operators/{id}`

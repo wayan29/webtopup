@@ -1,5 +1,6 @@
 mod routes;
 mod security;
+mod checkout_fixture;
 mod services;
 mod state;
 mod telemetry;
@@ -17,6 +18,9 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if env::args().nth(1).as_deref() == Some("checkout-preview") {
+        return routes::guest_transactions::run_checkout_preview().await;
+    }
     dotenvy::dotenv().ok();
     let telemetry = telemetry::init_tracing()?;
 

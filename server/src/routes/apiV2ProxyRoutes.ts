@@ -1441,7 +1441,7 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.get('/sliders', proxyPublicSliderRequest);
     app.get('/flash-sales/active', proxyRequest);
     app.get('/flash-sales/price/:productId', proxyRequest);
-    app.get('/guest-transactions/check/:invoiceNumber', { preHandler: [guestTransactionRateLimit] }, proxyRequest);
+    app.post('/guest-transactions/check', { preHandler: [guestTransactionRateLimit] }, proxyRequest);
     app.get('/guest-transactions', { preHandler: [authenticate, hasPermission('viewTransactions')] }, proxyRequest);
     app.post('/guest-transactions', { preHandler: [requireCriticalIdempotencyKey, guestTransactionRateLimit] }, proxyRequest);
     app.post('/guest-transactions/:id/confirm', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);

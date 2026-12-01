@@ -112,7 +112,7 @@ GET /v2/flash-sales/admin/all
 GET /v2/flash-sales/admin/{id}
 GET /v2/flash-sales/active
 GET /v2/flash-sales/price/{productId}
-GET /v2/guest-transactions/check/{invoiceNumber}
+POST /v2/guest-transactions/check
 GET /v2/leaderboard
 GET /v2/margins
 GET /v2/notifications/admin
@@ -197,7 +197,7 @@ GET /api/v2/articles/{slug}
 GET /api/v2/categories
 GET /api/v2/flash-sales/active
 GET /api/v2/flash-sales/price/{productId}
-GET /api/v2/guest-transactions/check/{invoiceNumber}
+POST /api/v2/guest-transactions/check
 GET /api/v2/leaderboard
 GET /api/v2/operators
 GET /api/v2/operators/{id}

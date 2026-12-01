@@ -475,8 +475,8 @@ pub fn app(state: Arc<AppState>) -> Router {
             axum::routing::put(guest_transactions::update_status_admin),
         )
         .route(
-            "/v2/guest-transactions/check/{invoice_number}",
-            get(guest_transactions::check_public),
+            "/v2/guest-transactions/check",
+            post(guest_transactions::check_public),
         )
         .route(
             "/v2/products",

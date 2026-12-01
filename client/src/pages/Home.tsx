@@ -159,8 +159,7 @@ export default function Home() {
         setInvoiceResult(null);
 
         try {
-            const params = { whatsapp: trimmedPhone };
-            const res = await apiV2.get(`/guest-transactions/check/${trimmedInvoice}`, { params });
+            const res = await apiV2.post('/guest-transactions/check', { invoiceNumber: trimmedInvoice, whatsapp: trimmedPhone });
             setInvoiceResult(res.data);
         } catch (err: any) {
             setInvoiceError(err.response?.data?.message || 'Transaksi tidak ditemukan');
