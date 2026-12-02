@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { Save, RefreshCw, Wallet, CheckCircle, AlertCircle, Eye, EyeOff, Search, ChevronLeft, ChevronRight, Download, ShoppingCart, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiV2 } from '../../api';
@@ -15,6 +16,21 @@ interface PricelistItem {
     seller_product_status: boolean;
     desc?: string;
 }
+
+interface PricelistSyncSettings {
+    enabled: boolean;
+    intervalMinutes: 15 | 30 | 60;
+    lastAttemptAt: string | null;
+    lastSuccessAt: string | null;
+    nextRunAt: string | null;
+    lastError: string | null;
+    running: boolean;
+    cooldownUntil: string | null;
+}
+
+const formatSyncTime = (value: string | null) => value
+    ? new Date(value).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'medium' })
+    : 'Belum ada';
 
 interface InternalPurchaseItem {
     _id: string;
@@ -69,6 +85,88 @@ export default function DigiflazzSettings() {
     const [pricelistBrand, setPricelistBrand] = useState('');
     const [pricelistError, setPricelistError] = useState('');
     const [fetchingPricelist, setFetchingPricelist] = useState(false);
+    const [syncSettings, setSyncSettings] = useState<PricelistSyncSettings | null>(null);
+    const [syncDraft, setSyncDraft] = useState<{ enabled: boolean; intervalMinutes: 15 | 30 | 60 } | null>(null);
+    const [syncLoading, setSyncLoading] = useState(false);
+    const [syncSaving, setSyncSaving] = useState(false);
+    const [syncError, setSyncError] = useState('');
+    const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const [syncNow, setSyncNow] = useState(Date.now());
+    const syncRequestId = useRef(0);
+
+    const refreshSyncSettings = useCallback(async (refreshDraft = false, signal?: AbortSignal) => {
+        const requestId = ++syncRequestId.current;
+        if (refreshDraft) setSyncLoading(true);
+        try {
+            const res = await apiV2.get<PricelistSyncSettings>('/vendors/digiflazz/pricelist/sync-settings', { signal });
+            if (signal?.aborted || requestId !== syncRequestId.current) return;
+            setSyncSettings(res.data);
+            setSyncNow(Date.now());
+            setSyncError('');
+            setSyncDraft((draft) => refreshDraft || !draft
+                ? { enabled: res.data.enabled, intervalMinutes: res.data.intervalMinutes }
+                : draft);
+        } catch {
+            if (signal?.aborted || requestId !== syncRequestId.current) return;
+            setSyncError('Gagal memuat status sinkronisasi. Status akan dicoba kembali secara otomatis.');
+        } finally {
+            if (!signal?.aborted && requestId === syncRequestId.current) setSyncLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (activeTab !== 'pricelist') return;
+        const controller = new AbortController();
+        void refreshSyncSettings(true, controller.signal);
+        const timer = window.setInterval(() => {
+            void refreshSyncSettings(false, controller.signal);
+        }, 30_000);
+        return () => {
+            controller.abort();
+            window.clearInterval(timer);
+            ++syncRequestId.current;
+        };
+    }, [activeTab, refreshSyncSettings]);
+
+    useEffect(() => {
+        if (activeTab !== 'pricelist' || !syncSettings?.cooldownUntil) return;
+        const timer = window.setInterval(() => setSyncNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [activeTab, syncSettings?.cooldownUntil]);
+
+    const syncDirty = !!syncDraft && !!syncSettings && (
+        syncDraft.enabled !== syncSettings.enabled || syncDraft.intervalMinutes !== syncSettings.intervalMinutes
+    );
+    const cooldownActive = !!syncSettings?.cooldownUntil && new Date(syncSettings.cooldownUntil).getTime() > syncNow;
+    const manualDisabledReason = fetchingPricelist || syncSettings?.running
+        ? 'Pembaruan pricelist sedang berjalan. Tunggu hingga selesai.'
+        : cooldownActive
+            ? `Jeda permintaan aktif hingga ${formatSyncTime(syncSettings?.cooldownUntil ?? null)}.`
+            : !settings.configured
+                ? 'Konfigurasikan kredensial Digiflazz terlebih dahulu di tab Settings.'
+                : !syncSettings || syncLoading || !!syncError
+                    ? 'Status sinkronisasi belum tersedia. Tunggu pembaruan status atau coba lagi.'
+                    : '';
+
+    const handleSaveSyncSettings = async (event: React.FormEvent) => {
+        event.preventDefault();
+        if (!syncDraft || syncSaving) return;
+        setSyncSaving(true);
+        setSyncFeedback(null);
+        ++syncRequestId.current;
+        try {
+            const res = await apiV2.put<PricelistSyncSettings>('/vendors/digiflazz/pricelist/sync-settings', syncDraft);
+            ++syncRequestId.current;
+            setSyncSettings(res.data);
+            setSyncDraft({ enabled: res.data.enabled, intervalMinutes: res.data.intervalMinutes });
+            setSyncFeedback({ type: 'success', text: 'Pengaturan sinkronisasi berhasil disimpan di server.' });
+        } catch {
+            setSyncFeedback({ type: 'error', text: 'Gagal menyimpan pengaturan sinkronisasi. Silakan coba kembali.' });
+        } finally {
+            await refreshSyncSettings();
+            setSyncSaving(false);
+        }
+    };
 
     // Internal purchase state
     const [selectedPurchaseItem, setSelectedPurchaseItem] = useState<PricelistItem | null>(null);
@@ -193,24 +291,23 @@ export default function DigiflazzSettings() {
     };
 
     const handleFetchFromDigiflazz = async () => {
-        if (!settings.configured) {
-            setMessage({ type: 'error', text: 'Konfigurasi kredensial Digiflazz terlebih dahulu di tab Settings' });
-            return;
-        }
+        if (manualDisabledReason) return;
         try {
             setFetchingPricelist(true);
+            setSyncFeedback(null);
             setPricelistError('');
             const res = await apiV2.post('/vendors/digiflazz/pricelist/fetch');
             if (res.data.success) {
-                setMessage({ type: 'success', text: res.data.message || 'Pricelist berhasil diambil dari Digiflazz' });
+                setSyncFeedback({ type: 'success', text: res.data.message || 'Pricelist berhasil diambil dari Digiflazz' });
                 fetchPricelist();
             } else {
-                setMessage({ type: 'error', text: res.data.message || 'Gagal mengambil pricelist' });
+                setSyncFeedback({ type: 'error', text: res.data.message || 'Gagal mengambil pricelist' });
             }
-        } catch (error: any) {
-            console.error('Failed to fetch from Digiflazz', error);
-            setMessage({ type: 'error', text: error.response?.data?.message || 'Gagal mengambil pricelist dari Digiflazz' });
+        } catch (error) {
+            const message = isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+            setSyncFeedback({ type: 'error', text: message || 'Gagal mengambil pricelist dari Digiflazz' });
         } finally {
+            await refreshSyncSettings();
             setFetchingPricelist(false);
         }
     };
@@ -556,21 +653,98 @@ export default function DigiflazzSettings() {
 
             {activeTab === 'pricelist' && (
                 <div className="space-y-4">
-                    {/* Get Pricelist Button */}
-                    <div className="ui-panel border ui-border rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <section aria-labelledby="pricelist-sync-heading" className="ui-panel border ui-border rounded-xl p-4 space-y-4">
                         <div>
-                            <h3 className="font-semibold ui-text">Ambil Pricelist dari Digiflazz</h3>
-                            <p className="text-sm ui-text-muted">Klik tombol untuk mengambil/memperbarui daftar harga dari API Digiflazz dan menyimpan ke database lokal.</p>
+                            <h3 id="pricelist-sync-heading" className="font-semibold ui-text">Sinkronisasi Pricelist Digiflazz</h3>
+                            <p id="pricelist-sync-help" className="text-sm ui-text-muted">
+                                Memperbarui snapshot harga provider di database lokal, tanpa mengubah harga jual produk.
+                                Sinkronisasi otomatis berjalan di server meskipun browser ditutup.
+                            </p>
                         </div>
-                        <button
-                            onClick={handleFetchFromDigiflazz}
-                            disabled={fetchingPricelist || !settings.configured}
-                            className="inline-flex items-center gap-2 px-4 py-2 ui-accent-solid rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
-                        >
-                            <Download className={`w-4 h-4 ${fetchingPricelist ? 'animate-bounce' : ''}`} />
-                            {fetchingPricelist ? 'Mengambil...' : 'Get Pricelist'}
-                        </button>
-                    </div>
+                        <form onSubmit={handleSaveSyncSettings} aria-describedby="pricelist-sync-help" className="space-y-3">
+                            <fieldset disabled={syncLoading || syncSaving || !syncDraft} className="flex flex-col sm:flex-row sm:items-end gap-4">
+                                <legend className="sr-only">Pengaturan sinkronisasi otomatis</legend>
+                                <label htmlFor="pricelist-sync-enabled" className="inline-flex items-center gap-2 py-2 text-sm ui-text">
+                                    <input
+                                        id="pricelist-sync-enabled"
+                                        type="checkbox"
+                                        checked={syncDraft?.enabled ?? false}
+                                        onChange={(event) => setSyncDraft((draft) => draft ? { ...draft, enabled: event.target.checked } : draft)}
+                                        className="h-4 w-4"
+                                    />
+                                    Aktifkan sinkronisasi otomatis
+                                </label>
+                                <div className="space-y-1">
+                                    <label htmlFor="pricelist-sync-interval" className="block text-sm font-medium ui-text">Interval sinkronisasi</label>
+                                    <select
+                                        id="pricelist-sync-interval"
+                                        value={syncDraft?.intervalMinutes ?? 30}
+                                        onChange={(event) => setSyncDraft((draft) => draft ? { ...draft, intervalMinutes: Number(event.target.value) as 15 | 30 | 60 } : draft)}
+                                        className="w-full rounded-lg border px-3 py-2 ui-field"
+                                    >
+                                        <option value={15}>15 menit</option>
+                                        <option value={30}>30 menit</option>
+                                        <option value={60}>60 menit</option>
+                                    </select>
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={!syncDirty}
+                                    className="inline-flex items-center justify-center gap-2 px-4 py-2 ui-accent-solid rounded-lg disabled:opacity-50"
+                                >
+                                    <Save aria-hidden="true" className="w-4 h-4" />
+                                    {syncSaving ? 'Menyimpan...' : 'Simpan Pengaturan Sinkronisasi'}
+                                </button>
+                            </fieldset>
+                            {syncDirty && <p className="text-sm ui-text-muted">Perubahan belum disimpan. Jadwal server belum berubah.</p>}
+                        </form>
+                        {syncLoading && <p role="status" className="text-sm ui-text-muted">Memuat pengaturan sinkronisasi...</p>}
+                        {syncError && (
+                            <div role="alert" className="text-sm ui-danger-chip rounded-lg p-3 flex flex-wrap items-center gap-3">
+                                <p>{syncError}</p>
+                                <button type="button" onClick={() => void refreshSyncSettings(!syncDraft)} className="underline">Coba lagi</button>
+                            </div>
+                        )}
+                        {syncFeedback && (
+                            <p role={syncFeedback.type === 'error' ? 'alert' : 'status'} className={`rounded-lg p-3 text-sm ${syncFeedback.type === 'error' ? 'ui-danger-chip' : 'ui-success-chip'}`}>
+                                {syncFeedback.text}
+                            </p>
+                        )}
+                        {syncSettings && (
+                            <div className="ui-panel-muted rounded-lg border ui-border p-3 space-y-3">
+                                <p role="status" className="text-sm font-medium ui-text">
+                                    {syncSettings.running ? 'Status: pembaruan sedang berjalan' : 'Status: tidak ada pembaruan berjalan'}
+                                    {' · '}Otomatis {syncSettings.enabled ? `aktif setiap ${syncSettings.intervalMinutes} menit` : 'nonaktif'}
+                                </p>
+                                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                                    <div><dt className="ui-text-muted">Percobaan terakhir</dt><dd className="ui-text">{formatSyncTime(syncSettings.lastAttemptAt)}</dd></div>
+                                    <div><dt className="ui-text-muted">Berhasil terakhir</dt><dd className="ui-text">{formatSyncTime(syncSettings.lastSuccessAt)}</dd></div>
+                                    <div><dt className="ui-text-muted">Jadwal berikutnya</dt><dd className="ui-text">{syncSettings.enabled ? (syncSettings.nextRunAt ? formatSyncTime(syncSettings.nextRunAt) : 'Menunggu jadwal server') : 'Tidak dijadwalkan (otomatis nonaktif)'}</dd></div>
+                                    <div><dt className="ui-text-muted">Jeda permintaan</dt><dd className="ui-text">{cooldownActive ? `Hingga ${formatSyncTime(syncSettings.cooldownUntil)}` : 'Tidak aktif'}</dd></div>
+                                    <div className="sm:col-span-2"><dt className="ui-text-muted">Kegagalan terakhir</dt><dd className="ui-text break-words">{syncSettings.lastError || 'Tidak ada kegagalan tercatat'}</dd></div>
+                                </dl>
+                                <p className="text-xs ui-text-muted">Status diperbarui setiap 30 detik selama tab Pricelist dibuka. Jika pembaruan gagal, snapshot sebelumnya tetap disimpan.</p>
+                            </div>
+                        )}
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-t ui-border pt-4">
+                            <div className="space-y-1">
+                                <p className="text-sm ui-text-muted">Pembaruan manual tetap tersedia saat otomatis nonaktif. Semua permintaan berbagi jeda lokal 5 menit.</p>
+                                <p id="pricelist-manual-reason" role="status" className="text-sm ui-text-muted">
+                                    {manualDisabledReason || 'Siap memperbarui pricelist sekarang.'}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleFetchFromDigiflazz}
+                                disabled={!!manualDisabledReason}
+                                aria-describedby="pricelist-manual-reason"
+                                className="inline-flex items-center justify-center gap-2 px-4 py-2 ui-accent-solid rounded-lg transition-colors disabled:opacity-50 shrink-0"
+                            >
+                                <Download aria-hidden="true" className="w-4 h-4 shrink-0" />
+                                {fetchingPricelist ? 'Memperbarui Pricelist...' : 'Update Pricelist Sekarang'}
+                            </button>
+                        </div>
+                    </section>
 
                     {/* Search & Filters */}
                     <div className="ui-panel-muted rounded-xl border ui-border p-4">

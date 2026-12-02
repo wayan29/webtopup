@@ -14,8 +14,8 @@ use super::{
     config::{digiflazz_credentials, tokovoucher_credentials, vendor_base_url},
     internal_error,
     providers::{
-        fetch_digiflazz_balance_with_base_url, fetch_digiflazz_pricelist_remote,
-        fetch_tokovoucher_balance_with_base_url, sync_product_items,
+        fetch_digiflazz_balance_with_base_url, fetch_tokovoucher_balance_with_base_url,
+        sync_product_items,
     },
     status_message,
 };
@@ -109,51 +109,20 @@ pub async fn sync_vendor_products(
         .to_string();
     let sync_result: Result<i64, String> = if vendor_name.to_lowercase().contains("digiflazz") {
         let credentials = digiflazz_credentials(Some(&vendor));
-        let pricelist = fetch_digiflazz_pricelist_remote(
-            &credentials,
-            &vendor_base_url(&vendor, "https://api.digiflazz.com/v1"),
+        let base_url = vendor_base_url(&vendor, "https://api.digiflazz.com/v1");
+        let pricelist = match crate::services::pricelist_sync::run(
+            &state.pg_pool,
+            &credentials.username,
+            &credentials.secret,
+            &base_url,
+            false,
         )
-        .await;
-        if pricelist.is_empty() {
-            Err("Gagal mengambil pricelist dari Digiflazz".to_string())
-        } else {
-            if sync_product_items(&state.pg_pool, &vendor_name, pricelist.clone())
-                .await
-                .is_err()
-            {
-                return internal_error();
-            }
-            let mut tx = match state.pg_pool.begin().await {
-                Ok(tx) => tx,
-                Err(_) => return internal_error(),
-            };
-            if sqlx::query("SELECT pg_advisory_xact_lock(hashtext('provider_pricelist:digiflazz'))")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-                || sqlx::query("DELETE FROM provider_pricelist WHERE provider='digiflazz'")
-                    .execute(&mut *tx)
-                    .await
-                    .is_err()
-            {
-                return internal_error();
-            }
-            for item in &pricelist {
-                let Some(sku) = item
-                    .get("buyer_sku_code")
-                    .and_then(Value::as_str)
-                    .filter(|sku| !sku.is_empty())
-                else {
-                    continue;
-                };
-                if sqlx::query("INSERT INTO provider_pricelist(provider,sku,data) VALUES ('digiflazz',$1,$2) ON CONFLICT(provider,sku) DO UPDATE SET data=excluded.data,updated_at=now()")
-                    .bind(sku).bind(item).execute(&mut *tx).await.is_err() { return internal_error(); }
-            }
-            if tx.commit().await.is_err() {
-                return internal_error();
-            }
-            Ok(pricelist.len() as i64)
-        }
+        .await
+        {
+            Ok(items) => items,
+            Err(error) => return super::digiflazz::sync_error_response(error),
+        };
+        sync_product_items(&state.pg_pool, &vendor_name, pricelist).await
     } else if vendor_name.to_lowercase().contains("tokovoucher") {
         Ok(0)
     } else {

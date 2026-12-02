@@ -213,6 +213,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             axum::routing::post(vendors::fetch_digiflazz_pricelist),
         )
         .route(
+            "/v2/vendors/digiflazz/pricelist/sync-settings",
+            get(vendors::digiflazz_sync_settings).put(vendors::save_digiflazz_sync_settings),
+        )
+        .route(
             "/v2/vendors/digiflazz/internal-purchases",
             get(vendors::digiflazz_internal_purchases)
                 .post(vendors::create_digiflazz_internal_purchase),

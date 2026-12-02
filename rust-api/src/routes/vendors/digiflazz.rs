@@ -15,15 +15,16 @@ use uuid::Uuid;
 use super::{
     config::{digiflazz_credentials, find_vendor_by_name, short_mask, vendor_base_url},
     internal_error,
-    providers::{
-        fetch_digiflazz_balance_with_base_url, fetch_digiflazz_pricelist_remote,
-        send_digiflazz_transaction,
-    },
+    providers::{fetch_digiflazz_balance_with_base_url, send_digiflazz_transaction},
     status_message,
     types::{VendorBalanceErrorResponse, VendorBalanceResponse},
     vendor_balance_bad_request,
 };
-use crate::{security::require_sql_user, state::AppState};
+use crate::{
+    security::{require_sql_permission, require_sql_user},
+    services::pricelist_sync::{self, SettingsInput, SyncError},
+    state::AppState,
+};
 
 #[derive(Deserialize)]
 pub struct InternalPurchasePayload {
@@ -234,63 +235,80 @@ pub async fn digiflazz_pricelist(
     Json(json!({"success":true,"data":data,"total":filtered_total,"page":page,"limit":limit,"totalPages":filtered_total/limit+i64::from(filtered_total%limit != 0),"filters":{"categories":categories,"brands":brands}})).into_response()
 }
 
-pub async fn fetch_digiflazz_pricelist(
+pub(super) fn sync_error_response(error: SyncError) -> Response {
+    let status = match error {
+        SyncError::Running => StatusCode::CONFLICT,
+        SyncError::Cooldown => StatusCode::TOO_MANY_REQUESTS,
+        SyncError::Provider | SyncError::NotDue => StatusCode::BAD_REQUEST,
+        SyncError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    status_message(status, error.message())
+}
+
+pub async fn digiflazz_sync_settings(
     headers: axum::http::HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if let Err(response) = require_sql_user(&headers, &state).await {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageVendors").await {
         return response;
     }
-    let vendor = find_vendor_by_name(&state.pg_pool, "digiflazz").await;
-    let credentials = digiflazz_credentials(vendor.as_ref());
-    if credentials.username.is_empty() || credentials.secret.is_empty() {
+    match pricelist_sync::settings(&state.pg_pool).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(_) => sync_error_response(SyncError::Storage),
+    }
+}
+
+pub async fn save_digiflazz_sync_settings(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<SettingsInput>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageVendors").await {
+        return response;
+    }
+    if !matches!(input.interval_minutes, 15 | 30 | 60) {
         return status_message(
             StatusCode::BAD_REQUEST,
-            "Digiflazz credentials not configured",
+            "Interval harus 15, 30, atau 60 menit",
         );
     }
+    match pricelist_sync::save_settings(&state.pg_pool, &input).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(_) => sync_error_response(SyncError::Storage),
+    }
+}
+
+pub async fn run_digiflazz_pricelist_sync(
+    pool: &PgPool,
+    scheduled: bool,
+) -> Result<Vec<Value>, SyncError> {
+    let vendor = find_vendor_by_name(pool, "digiflazz").await;
+    let credentials = digiflazz_credentials(vendor.as_ref());
     let base_url = vendor
         .as_ref()
         .map(|vendor| vendor_base_url(vendor, "https://api.digiflazz.com/v1"))
         .unwrap_or_else(|| "https://api.digiflazz.com/v1".to_string());
-    let pricelist = fetch_digiflazz_pricelist_remote(&credentials, &base_url).await;
-    if pricelist.is_empty() {
-        return status_message(
-            StatusCode::BAD_REQUEST,
-            "Gagal mengambil pricelist dari Digiflazz",
-        );
+    pricelist_sync::run(
+        pool,
+        &credentials.username,
+        &credentials.secret,
+        &base_url,
+        scheduled,
+    )
+    .await
+}
+
+pub async fn fetch_digiflazz_pricelist(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageVendors").await {
+        return response;
     }
-    let mut tx = match state.pg_pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    // Serialize full snapshot replacements for this provider.
-    if sqlx::query("SELECT pg_advisory_xact_lock(hashtext('provider_pricelist:digiflazz'))")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-        || sqlx::query("DELETE FROM provider_pricelist WHERE provider='digiflazz'")
-            .execute(&mut *tx)
-            .await
-            .is_err()
-    {
-        return internal_error();
+    match run_digiflazz_pricelist_sync(&state.pg_pool, false).await {
+        Ok(pricelist) => Json(json!({"success":true,"message":format!("Berhasil mengambil {} produk dari Digiflazz",pricelist.len()),"total":pricelist.len()})).into_response(),
+        Err(error) => sync_error_response(error),
     }
-    for item in &pricelist {
-        let Some(sku) = item
-            .get("buyer_sku_code")
-            .and_then(Value::as_str)
-            .filter(|sku| !sku.is_empty())
-        else {
-            return internal_error();
-        };
-        if sqlx::query("INSERT INTO provider_pricelist(provider,sku,data) VALUES ('digiflazz',$1,$2) ON CONFLICT(provider,sku) DO UPDATE SET data=excluded.data,updated_at=now()")
-            .bind(sku).bind(item).execute(&mut *tx).await.is_err() { return internal_error(); }
-    }
-    if tx.commit().await.is_err() {
-        return internal_error();
-    }
-    Json(json!({"success":true,"message":format!("Berhasil mengambil {} produk dari Digiflazz",pricelist.len()),"total":pricelist.len()})).into_response()
 }
 
 pub async fn digiflazz_balance(
