@@ -102,9 +102,18 @@ jobs:
           PGDATABASE: webtopup_ci_runtime
           BOOTSTRAP_DATABASE: webtopup_ci_runtime
 
-      - name: Configure disposable session keys
+      - name: Configure disposable smoke keys
         run: |
-          node -e 'const { randomBytes } = require("node:crypto"); for (const prefix of ["SESSION_ROTATION", "SESSION_RECOVERY_ENCRYPTION"]) { console.log(`${prefix}_ACTIVE_KEY_ID=ci`); console.log(`${prefix}_KEYS=ci:${randomBytes(32).toString("base64url")}`); }' >> "$GITHUB_ENV"
+          node <<'JS' >> "$GITHUB_ENV"
+          const { randomBytes } = require('node:crypto');
+          const key = () => randomBytes(32).toString('base64url');
+          for (const prefix of ['SESSION_ROTATION', 'SESSION_RECOVERY_ENCRYPTION']) {
+            console.log(`${prefix}_ACTIVE_KEY_ID=ci`);
+            console.log(`${prefix}_KEYS=ci:${key()}`);
+          }
+          console.log(`OPEN_API_ENCRYPTION_KEY=${key()}`);
+          console.log(`WEBHOOK_SHARED_SECRET=${key()}`);
+          JS
 
       - name: Start Rust API
         run: >-

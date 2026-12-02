@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+const { createHmac } = require('node:crypto');
 const { acquireSmokeLock } = require('./lib/smoke-lock');
 const { createSmokeReporter } = require('./lib/smoke-report');
 
@@ -232,6 +233,7 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
+    signWebhook: true,
   },
   {
     name: 'tokovoucher webhook empty payload boundary',
@@ -241,6 +243,7 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
+    signWebhook: true,
   },
   {
     name: 'direct rust digiflazz balance proxy rejection',
@@ -756,10 +759,15 @@ async function main() {
 
   for (const check of activeNegativeChecks) {
     try {
+      const headers = { ...check.headers };
+      if (check.signWebhook && process.env.WEBHOOK_SHARED_SECRET) {
+        const signature = createHmac('sha1', process.env.WEBHOOK_SHARED_SECRET).update(check.body).digest('hex');
+        headers['x-hub-signature'] = `sha1=${signature}`;
+      }
       const { response, body } = await request(check.path, {
         baseUrl: check.baseUrl,
         method: check.method,
-        headers: check.headers,
+        headers,
         body: check.body,
       });
       if (response.status !== check.expectedStatus) {
