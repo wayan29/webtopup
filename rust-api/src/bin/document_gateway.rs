@@ -295,8 +295,14 @@ mod tests {
         let source = bind().await;
         let origin = format!("http://{}", source.local_addr().unwrap());
         let upstream = Router::new()
-            .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
-            .route("/v2/ping", get(|| async { Json(json!({"ok": true})) }))
+            .route(
+                "/health",
+                get(|| async { Json(json!({"status": "ok", "service": "internal"})) }),
+            )
+            .route(
+                "/v2/ping",
+                get(|| async { Json(json!({"ok": true, "runtime": "internal"})) }),
+            )
             .route("/v2/operators", get(|| async { Json(json!([])) }))
             .route(
                 "/v2/product-types",
