@@ -434,7 +434,7 @@ async function runSliderFreshnessChecks(failures) {
     }
     const etag = first.response.headers.get('etag');
     const cacheControl = first.response.headers.get('cache-control') || '';
-    if (!etag || !/^\"sliders-\\d+\"$/.test(etag)) {
+    if (!etag || !/^"sliders-\d+"$/.test(etag)) {
       throw new Error(`expected strong slider ETag, got ${etag || 'missing'}`);
     }
     if (!cacheControl.toLowerCase().includes('no-cache')) {
@@ -790,6 +790,8 @@ async function main() {
 }
 
 main().catch((error) => {
+  reporter.record('failed', 'smoke startup or execution', { message: error.message });
+  reporter.write({ passed: passedChecks, skipped: skippedChecks, failed: 1 });
   console.error(error.message || error);
   process.exit(1);
 });
