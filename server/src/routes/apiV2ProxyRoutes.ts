@@ -14,6 +14,7 @@ import {
 } from '../utils/correlation';
 import { AuthRequest, authenticate, authenticateUnlock, hasPermission, isTeamMember } from '../middlewares/authMiddleware';
 import { authRateLimit } from '../middlewares/authRateLimit';
+import { requireAuthPayload } from '../middlewares/authPayload';
 import { adminFinancialMutationRateLimit } from '../middlewares/adminMutationRateLimit';
 import {
     requireStepUp,
@@ -38,6 +39,7 @@ import {
     recordForcedLoginMetric,
 } from '../utils/sessionConfig';
 import { authCookieDisposition } from '../utils/authErrors';
+import { getRequestClientIp } from '../utils/requestIp';
 import qrcode from 'qrcode';
 
 type UploadFolder = 'icons' | 'covers' | 'popups' | 'instructions';
@@ -384,11 +386,14 @@ const forwardHeaders = (request: AuthRequest, proxySecret: string, gatewayCorrel
         }
     }
 
-    const remoteAddress = request.ip;
+    const remoteAddress = getRequestClientIp(request);
     // Do not trust or forward client-supplied X-Forwarded-For into the Rust trust boundary.
     // Rust public seller endpoints enforce IP allowlists from this header.
     headers.set('x-forwarded-for', remoteAddress);
     headers.set('x-real-ip', remoteAddress);
+    headers.delete('cf-connecting-ip');
+    headers.delete('true-client-ip');
+    headers.delete('forwarded');
     headers.set('x-forwarded-host', request.hostname);
     headers.set('x-forwarded-proto', request.protocol);
 
@@ -415,18 +420,46 @@ const forwardHeaders = (request: AuthRequest, proxySecret: string, gatewayCorrel
 
 export const credentialResponseRequiresCookies = (payload: Record<string, unknown>): boolean => {
     const keys = Object.keys(payload).sort();
-    const exactChallenge = keys.length === 3
-        && keys[0] === 'challengeToken'
-        && keys[1] === 'message'
-        && keys[2] === 'requiresTwoFactor'
-        && payload.message === 'Two-factor verification required'
-        && payload.requiresTwoFactor === true
-        && typeof payload.challengeToken === 'string'
+    const challengeToken = typeof payload.challengeToken === 'string'
         && payload.challengeToken.trim().length > 0
         && payload.challengeToken.length <= 4096;
-    // Every credential-bearing success envelope must carry the full refresh/recovery pair so
-    // the gateway can install HttpOnly cookies; the legacy access-token-only shape is rejected.
-    return !exactChallenge;
+    const exactChallenge = payload.requiresTwoFactor === true
+        && challengeToken
+        && (
+            (keys.length === 2 && keys[0] === 'challengeToken' && keys[1] === 'requiresTwoFactor')
+            || (keys.length === 3
+                && keys[0] === 'challengeToken'
+                && keys[1] === 'message'
+                && keys[2] === 'requiresTwoFactor'
+                && payload.message === 'Two-factor verification required')
+        );
+    const exactDeviceSelection = keys.length === 3
+        && keys[0] === 'challengeToken'
+        && keys[1] === 'requiresDeviceSelection'
+        && keys[2] === 'sessions'
+        && payload.requiresDeviceSelection === true
+        && typeof payload.challengeToken === 'string'
+        && payload.challengeToken.trim().length > 0
+        && payload.challengeToken.length <= 4096
+        && Array.isArray(payload.sessions)
+        && payload.sessions.length > 0
+        && payload.sessions.every((session: unknown) => {
+            if (!session || typeof session !== 'object') return false;
+            const item = session as Record<string, unknown>;
+            return typeof item.sessionId === 'string' && item.sessionId.length > 0;
+        });
+    // Challenges do not issue credentials. All other successes must carry a complete
+    // audience-validated session before HttpOnly cookies can be installed.
+    return !exactChallenge && !exactDeviceSelection;
+};
+
+/** Cookie presence is only a bootstrap hint, never proof of an authenticated session. */
+export const sessionPresence = async (request: FastifyRequest, reply: FastifyReply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (request.headers['sec-fetch-site'] === 'cross-site') {
+        return reply.status(403).send({ message: 'Forbidden origin' });
+    }
+    return reply.send({ hasSession: Boolean(request.cookies?.[REFRESH_COOKIE] && request.cookies?.[RECOVERY_COOKIE]) });
 };
 
 export const requireRefreshCookies = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -497,6 +530,10 @@ const sendUpstreamResponse = async (
 
     if (traceId) {
         reply.header(TRACE_RESPONSE_HEADER, traceId);
+    }
+    const contentType = upstreamResponse.headers.get('content-type') || '';
+    if ([400, 413, 415, 422].includes(upstreamResponse.status) && !contentType.toLowerCase().startsWith('application/json')) {
+        return reply.status(upstreamResponse.status).type('application/json').send({ message: 'Invalid request' });
     }
 
     const body = Buffer.from(await upstreamResponse.arrayBuffer());
@@ -766,10 +803,24 @@ export default async function apiV2ProxyRoutes(app: FastifyInstance, opts?: ApiV
 
             const contentType = upstreamResponse.headers.get('content-type') || '';
             if (!contentType.toLowerCase().startsWith('application/json')) {
+                if (upstreamResponse.status === 400 || upstreamResponse.status === 415 || upstreamResponse.status === 422) {
+                    return reply.status(400).type('application/json').send({ code: 'VALIDATION_ERROR', message: 'Data autentikasi tidak valid.' });
+                }
                 reply.type('application/json');
                 return reply.status(502).send(JSON.stringify({ message: 'Invalid auth upstream response' }));
             }
             const payload = await upstreamResponse.json() as Record<string, unknown>;
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                return reply.status(502).type('application/json').send({ message: 'Invalid auth upstream response' });
+            }
+            if (upstreamResponse.ok && payload.requiresDeviceSelection === true && !credentialResponseRequiresCookies(payload)) {
+                ensureCsrfCookie(reply);
+                return reply.status(409).type('application/json').send(JSON.stringify({
+                    ...payload,
+                    code: 'AUTH_DEVICE_LIMIT_REACHED',
+                    message: 'Batas perangkat tercapai. Pilih sesi yang ingin dikeluarkan.',
+                }));
+            }
             if (upstreamResponse.ok && credentialResponseRequiresCookies(payload)) {
                 // Vet the audience before any cookie is written; a mismatch is an upstream fault.
                 if (!loginEnvelopeAudienceMatches(upstreamPath, payload)) {
@@ -1312,17 +1363,18 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
 
     app.get('/health', proxyRequest);
     app.get('/ping', proxyRequest);
+    app.get('/auth/session-presence', sessionPresence);
     app.post(
         '/auth/member/login',
-        { preHandler: [requireTrustedAuthRequest, authRateLimit] },
+        { preHandler: [requireTrustedAuthRequest, requireAuthPayload, authRateLimit] },
         (request, reply) => proxyCredentialRequest(request, reply, '/v2/auth/member/login')
     );
     app.post(
         '/auth/staff/login',
-        { preHandler: [requireTrustedAuthRequest, authRateLimit] },
+        { preHandler: [requireTrustedAuthRequest, requireAuthPayload, authRateLimit] },
         (request, reply) => proxyCredentialRequest(request, reply, '/v2/auth/staff/login')
     );
-    app.post('/auth/register', { preHandler: [requireTrustedAuthRequest, authRateLimit] }, proxyCredentialRequest);
+    app.post('/auth/register', { preHandler: [requireTrustedAuthRequest, requireAuthPayload, authRateLimit] }, proxyCredentialRequest);
     app.post('/auth/2fa/login-verify', { preHandler: [requireTrustedAuthRequest, authRateLimit] }, proxyCredentialRequest);
     app.post('/auth/device-selection', { preHandler: [requireTrustedAuthMutation, authRateLimit] }, proxyCredentialRequest);
     app.post('/auth/refresh', { preHandler: [requireTrustedAuthMutation, requireRefreshCookies, authRateLimit] }, (request, reply) => proxyRefreshOrLogout(request, reply, false));

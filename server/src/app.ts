@@ -10,18 +10,23 @@ import { createCorsDelegator, getConfiguredCorsOrigins } from './utils/cors';
 import { recordAdminAuditLog } from './services/adminAuditService';
 import { applyApiV1DeprecationHeaders, blockApiV1WhenDisabled, logApiV1Usage } from './middlewares/apiV1Deprecation';
 import { gatewayFastifyServerOptions, registerGatewayCorrelationLifecycle } from './utils/correlation';
+import { isTrustedProxyHop } from './utils/requestIp';
+import { registerSecurityBoundary } from './middlewares/securityBoundary';
+
 
 export async function buildApp(): Promise<FastifyInstance> {
     const apiV2Prefix = '/api/v2';
     const configuredCorsOrigins = getConfiguredCorsOrigins();
     const app = Fastify({
         ...gatewayFastifyServerOptions(),
+        trustProxy: isTrustedProxyHop,
         logger: true
     });
 
     app.log.info({ corsOrigins: Array.from(configuredCorsOrigins) }, 'Resolved CORS origin allowlist');
 
     registerGatewayCorrelationLifecycle(app);
+
 
     await app.register(cors, {
         delegator: createCorsDelegator(configuredCorsOrigins),
@@ -42,28 +47,37 @@ export async function buildApp(): Promise<FastifyInstance> {
             useDefaults: false,
             directives: {
                 defaultSrc: ["'self'"],
-                styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-                scriptSrc: ["'self'", 'https://challenges.cloudflare.com'],
+                styleSrc: ["'self'", "'unsafe-inline'"],
+                scriptSrc: ["'self'", 'https://challenges.cloudflare.com', 'https://static.cloudflareinsights.com/beacon.min.js', 'https://static.cloudflareinsights.com/beacon.min.js/'],
                 frameSrc: ["'self'", 'https://challenges.cloudflare.com'],
-                connectSrc: ["'self'", 'https://challenges.cloudflare.com'],
+                connectSrc: ["'self'", 'https://challenges.cloudflare.com', 'https://cloudflareinsights.com'],
                 imgSrc: ["'self'", 'data:'],
-                fontSrc: ["'self'", 'https:', 'data:'],
+                fontSrc: ["'self'"],
                 baseUri: ["'self'"],
                 formAction: ["'self'"],
                 frameAncestors: ["'self'"],
                 objectSrc: ["'none'"],
             }
         },
+        // Turnstile uses a cross-origin iframe; do not require cross-origin isolation.
         crossOriginEmbedderPolicy: false,
-        crossOriginOpenerPolicy: false,
-        crossOriginResourcePolicy: false,
+        crossOriginOpenerPolicy: { policy: 'same-origin' },
+        crossOriginResourcePolicy: { policy: 'same-origin' },
         hsts: process.env.NODE_ENV === 'production'
             ? {
-                maxAge: 15552000,
-                includeSubDomains: true
+                maxAge: 31536000,
+                // Preserve existing subdomain coverage; preload still requires inventory and approval.
+                includeSubDomains: true,
+                preload: false,
             }
             : false,
         originAgentCluster: false,
+    });
+    registerSecurityBoundary(app, configuredCorsOrigins);
+
+    app.addHook('onSend', async (_request, reply, payload) => {
+        reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(self)');
+        return payload;
     });
 
     app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {

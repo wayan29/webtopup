@@ -590,7 +590,7 @@ async function runDynamicOpenApiChecks(token, failures) {
     // Always regenerate so this smoke has a one-time secret for signed Open API calls.
     const generated = await request('/api/v2/api/key/generate', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${memberToken}` },
+      headers: { Authorization: `Bearer ${memberToken}`, Origin: process.env.SMOKE_ORIGIN || 'https://danayasa.biz.id' },
     });
     if (generated.response.status !== 200 || !generated.body?.apiKey || !generated.body?.secret) {
       throw new Error(`expected generated API key+secret, got ${generated.response.status}: ${generated.body?.message || JSON.stringify(generated.body)}`);
@@ -662,7 +662,7 @@ async function runDynamicOpenApiChecks(token, failures) {
     if (generatedKey && memberToken) {
       const revoked = await request('/api/v2/api/key/revoke', {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${memberToken}` },
+        headers: { Authorization: `Bearer ${memberToken}`, Origin: process.env.SMOKE_ORIGIN || 'https://danayasa.biz.id' },
       });
       if (revoked.response.status === 200) {
         ok('open api revoke fixture key', revoked.response.status);
