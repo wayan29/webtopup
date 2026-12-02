@@ -117,6 +117,7 @@ enum Action {
     Logout,
     Unlock,
     ConfirmTwoFactor,
+    DisableTwoFactor,
 }
 impl Action {
     fn path(self) -> &'static str {
@@ -129,7 +130,12 @@ impl Action {
             Self::Logout => "/auth/logout",
             Self::Unlock => "/auth/unlock",
             Self::ConfirmTwoFactor => "/auth/2fa/confirm",
+            Self::DisableTwoFactor => "/auth/2fa/disable",
         }
+    }
+
+    fn is_two_factor_change(self) -> bool {
+        matches!(self, Self::ConfirmTwoFactor | Self::DisableTwoFactor)
     }
 }
 
@@ -470,10 +476,9 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
         fields.contains_key("requiresTwoFactor") || fields.contains_key("requiresDeviceSelection");
     if status.is_success() && action != Action::Logout {
         if has_challenge {
-            if matches!(
-                action,
-                Action::Refresh | Action::Unlock | Action::ConfirmTwoFactor
-            ) || refresh.is_some()
+            if matches!(action, Action::Refresh | Action::Unlock)
+                || action.is_two_factor_change()
+                || refresh.is_some()
                 || recovery.is_some()
                 || refresh_age.is_some()
                 || recovery_age.is_some()
@@ -564,7 +569,8 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
         fields.get("code").and_then(Value::as_str) == Some("AUTH_DEVICE_LIMIT_REACHED");
     let terminal = (fields.get("error").and_then(|value| value["code"].as_str()))
         .or_else(|| {
-            (action == Action::ConfirmTwoFactor)
+            action
+                .is_two_factor_change()
                 .then(|| fields.get("code").and_then(Value::as_str))
                 .flatten()
         })
@@ -582,10 +588,8 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
             )
         });
     let mut response = reply(status, Value::Object(fields));
-    if matches!(
-        action,
-        Action::Refresh | Action::Unlock | Action::ConfirmTwoFactor
-    ) && status == StatusCode::UNAUTHORIZED
+    if (matches!(action, Action::Refresh | Action::Unlock) || action.is_two_factor_change())
+        && status == StatusCode::UNAUTHORIZED
         && terminal
     {
         clear(&mut response, secure);
@@ -615,7 +619,11 @@ mod tests {
             .route("/expired", get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"AUTH_SESSION_EXPIRED"}}))) }));
         let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        for action in [Action::Unlock, Action::ConfirmTwoFactor] {
+        for action in [
+            Action::Unlock,
+            Action::ConfirmTwoFactor,
+            Action::DisableTwoFactor,
+        ] {
             for (path, status, cookies) in [
                 ("complete", StatusCode::OK, 3),
                 ("partial", StatusCode::BAD_GATEWAY, 0),

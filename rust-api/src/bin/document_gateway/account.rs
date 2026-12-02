@@ -28,6 +28,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(Action::Unlock.path(), M::POST),
         route("/auth/2fa/setup", M::POST),
         route(Action::ConfirmTwoFactor.path(), M::POST),
+        route(Action::DisableTwoFactor.path(), M::POST),
         route("/auth/sessions", M::GET),
         route("/auth/sessions/revoke-current", M::POST),
         route("/auth/sessions/revoke-device", M::POST),
@@ -206,7 +207,9 @@ async fn admit(
             && !(method == Method::POST && path == "/auth/sessions/revoke-all"))
         || (identity.admission_kind == AdmissionKind::Unlock && path != Action::Unlock.path())
         || (identity.admission_kind == AdmissionKind::SecurityChangeRecovery
-            && path != Action::ConfirmTwoFactor.path())
+            && !matches!(path, "/auth/2fa/confirm" | "/auth/2fa/disable"))
+        || (identity.admission_kind == AdmissionKind::SecurityChangeRecovery
+            && method != Method::POST)
         || (matches!(credential, Credential::UnlockCookies { .. })
             && (identity.admission_kind != AdmissionKind::Unlock || identity.user.role == "member"))
     {
@@ -258,6 +261,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     let rotation = match route.path {
         "/auth/unlock" => Some(Action::Unlock),
         "/auth/2fa/confirm" => Some(Action::ConfirmTwoFactor),
+        "/auth/2fa/disable" => Some(Action::DisableTwoFactor),
         _ => None,
     };
     let bearer = single(&parts.headers, "authorization").filter(|value| {
@@ -283,7 +287,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     if rotation == Some(Action::Unlock) && refresh.zip(recovery).is_none() {
         return invalid_session();
     }
-    if rotation == Some(Action::ConfirmTwoFactor) && recovery.is_none() {
+    if rotation.is_some_and(Action::is_two_factor_change) && recovery.is_none() {
         return auth_error(
             StatusCode::UNAUTHORIZED,
             "AUTH_TOKEN_INVALID",
