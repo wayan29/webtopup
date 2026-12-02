@@ -13,6 +13,15 @@ import { gatewayFastifyServerOptions, registerGatewayCorrelationLifecycle } from
 import { isTrustedProxyHop } from './utils/requestIp';
 import { registerSecurityBoundary } from './middlewares/securityBoundary';
 
+// Keep document routes in sync with client/src/App.tsx, including protected deep links.
+const SPA_ROUTE_PATTERNS = [
+    /^\/$/, /^\/products\/?$/, /^\/order(?:\/[^/]+){0,2}\/?$/, /^\/check-transaction\/?$/,
+    /^\/leaderboard\/?$/, /^\/articles(?:\/[^/]+)?\/?$/,
+    /^\/(?:login|staff\/login|register)\/?$/,
+    /^\/(?:deposit|redeem-voucher|credits|transactions|mutations|reports|settings|account|security\/sessions)\/?$/,
+    /^\/dashboard(?:\/(?:history|mutation|report|deposit|check-transaction))?\/?$/,
+    /^\/admin(?:\/(?:dashboard|sales-report|promo-report|notifications|vendors|vendor-health|rewards|deposits|products|catalog-audit|product-categories|product-operators(?:\/(?:create|edit\/[^/]+))?|product-types(?:\/(?:create|edit\/[^/]+))?|payment-categories|payment-methods|sliders|addons(?:\/(?:digiflazz|digiflazz-seller-center|digiflazz-seller|irs-seller|tokovoucher))?|margins|site-config|transactions(?:\/(?:manual|guest))?|users|vouchers|teams|audit-logs|security(?:\/sessions)?|profile|validation|flash-sales))?\/?$/,
+];
 
 export async function buildApp(): Promise<FastifyInstance> {
     const apiV2Prefix = '/api/v2';
@@ -116,11 +125,17 @@ export async function buildApp(): Promise<FastifyInstance> {
     });
 
     app.setNotFoundHandler((request, reply) => {
-        const url = request.raw.url || '';
-        if (url === '/v1' || url.startsWith('/v1/') || url.startsWith('/api/')) {
+        const pathname = new URL(request.raw.url || '/', 'http://localhost').pathname;
+        if (pathname === '/v1' || pathname.startsWith('/v1/') || pathname.startsWith('/api/')) {
             return reply.status(404).send({ message: 'API route not found' });
         }
-        return reply.sendFile('index.html');
+        if (SPA_ROUTE_PATTERNS.some((pattern) => pattern.test(pathname))) {
+            return reply.sendFile('index.html');
+        }
+        if (!pathname.includes('.')) {
+            return reply.code(404).sendFile('index.html');
+        }
+        return reply.code(404).type('text/plain; charset=utf-8').send('Not found');
     });
 
     return app;
