@@ -46,3 +46,7 @@ jobs:
 
       - name: Test gateway document routing
         run: node --test server/dist/app.routing.test.js
+
+      - name: Test Axum gateway public reads
+        working-directory: rust-api
+        run: cargo test --locked --bin document_gateway
