@@ -115,6 +115,8 @@ enum Action {
     Device,
     Refresh,
     Logout,
+    Unlock,
+    ConfirmTwoFactor,
 }
 impl Action {
     fn path(self) -> &'static str {
@@ -125,6 +127,8 @@ impl Action {
             Self::Device => "/auth/device-selection",
             Self::Refresh => "/auth/refresh",
             Self::Logout => "/auth/logout",
+            Self::Unlock => "/auth/unlock",
+            Self::ConfirmTwoFactor => "/auth/2fa/confirm",
         }
     }
 }
@@ -466,8 +470,10 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
         fields.contains_key("requiresTwoFactor") || fields.contains_key("requiresDeviceSelection");
     if status.is_success() && action != Action::Logout {
         if has_challenge {
-            if action == Action::Refresh
-                || refresh.is_some()
+            if matches!(
+                action,
+                Action::Refresh | Action::Unlock | Action::ConfirmTwoFactor
+            ) || refresh.is_some()
                 || recovery.is_some()
                 || refresh_age.is_some()
                 || recovery_age.is_some()
@@ -556,9 +562,12 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
     }
     let device_limit =
         fields.get("code").and_then(Value::as_str) == Some("AUTH_DEVICE_LIMIT_REACHED");
-    let terminal = fields
-        .get("error")
-        .and_then(|value| value["code"].as_str())
+    let terminal = (fields.get("error").and_then(|value| value["code"].as_str()))
+        .or_else(|| {
+            (action == Action::ConfirmTwoFactor)
+                .then(|| fields.get("code").and_then(Value::as_str))
+                .flatten()
+        })
         .is_some_and(|code| {
             matches!(
                 code,
@@ -573,7 +582,12 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
             )
         });
     let mut response = reply(status, Value::Object(fields));
-    if action == Action::Refresh && status == StatusCode::UNAUTHORIZED && terminal {
+    if matches!(
+        action,
+        Action::Refresh | Action::Unlock | Action::ConfirmTwoFactor
+    ) && status == StatusCode::UNAUTHORIZED
+        && terminal
+    {
         clear(&mut response, secure);
     }
     if matches!(
@@ -589,6 +603,51 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unlock_and_enrollment_rotate_only_complete_credentials_and_keep_retry_proofs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Router::new()
+            .route("/complete", get(|| async { Json(json!({"accessToken":"access","refreshToken":"new-refresh","recoveryToken":"new-recovery"})) }))
+            .route("/partial", get(|| async { Json(json!({"refreshToken":"new-refresh"})) }))
+            .route("/retry", get(|| async { (StatusCode::CONFLICT, Json(json!({"error":{"code":"AUTH_REFRESH_RACE"}}))) }))
+            .route("/expired", get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"AUTH_SESSION_EXPIRED"}}))) }));
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for action in [Action::Unlock, Action::ConfirmTwoFactor] {
+            for (path, status, cookies) in [
+                ("complete", StatusCode::OK, 3),
+                ("partial", StatusCode::BAD_GATEWAY, 0),
+                ("retry", StatusCode::CONFLICT, 0),
+                ("expired", StatusCode::UNAUTHORIZED, 3),
+            ] {
+                let upstream = client.get(format!("{base}/{path}")).send().await.unwrap();
+                let response = read_response(upstream, action, true).await;
+                assert_eq!(response.status(), status);
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(
+                    response
+                        .headers()
+                        .get_all(header::SET_COOKIE)
+                        .iter()
+                        .count(),
+                    cookies
+                );
+                if path == "expired" {
+                    assert!(response
+                        .headers()
+                        .get_all(header::SET_COOKIE)
+                        .iter()
+                        .all(|value| value.to_str().unwrap().contains("Max-Age=0")));
+                }
+                let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert!(body.get("refreshToken").is_none() && body.get("recoveryToken").is_none());
+            }
+        }
+        task.abort();
+    }
 
     #[tokio::test]
     async fn session_admission_checks_cookie_pair_origin_csrf_and_redis() {
