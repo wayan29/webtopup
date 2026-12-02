@@ -630,7 +630,7 @@ async function runDynamicOpenApiChecks(token, failures) {
       { name: 'open api transactions', path: '/api/v2/api/transactions?limit=2', shape: 'object' },
       {
         name: 'open api transaction check not found boundary',
-        path: '/api/v2/api/transaction/check?trx_id=000000000000000000000000',
+        path: '/api/v2/api/transaction/check?trx_id=00000000-0000-0000-0000-000000000000',
         shape: 'object',
         expectedStatus: 404,
       },
@@ -638,10 +638,13 @@ async function runDynamicOpenApiChecks(token, failures) {
 
     for (const check of openApiChecks) {
       try {
-        const signature = sign();
-        const joiner = check.path.includes('?') ? '&' : '?';
-        const signedPath = `${check.path}${joiner}member_id=${encodeURIComponent(memberId)}&api_key=${encodeURIComponent(apiKey)}&signature=${encodeURIComponent(signature)}`;
-        const { response, body } = await request(signedPath);
+        const { response, body } = await request(check.path, {
+          headers: {
+            'x-open-api-member_id': memberId,
+            'x-open-api-api_key': apiKey,
+            'x-open-api-signature': sign(),
+          },
+        });
         const expectedStatus = check.expectedStatus || 200;
         if (response.status !== expectedStatus) {
           throw new Error(`expected HTTP ${expectedStatus}, got ${response.status}: ${body?.message || JSON.stringify(body)}`);
