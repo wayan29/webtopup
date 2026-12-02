@@ -225,6 +225,18 @@ async fn fetch(
     }
     let mut incoming = outbound.send().await?;
     let status = incoming.status();
+    if matches!(target, "/health" | "/v2/ping") && status == StatusCode::OK {
+        let payload = if target == "/health" {
+            json!({"status":"ok"})
+        } else {
+            json!({"ok":true})
+        };
+        return Ok(if request.method == Method::HEAD {
+            ([(header::CONTENT_TYPE, "application/json")], Body::empty()).into_response()
+        } else {
+            Json(payload).into_response()
+        });
+    }
     let mut headers = filtered_headers(incoming.headers());
     if incoming.headers().contains_key(header::SET_COOKIE)
         || incoming.headers().contains_key("set-cookie2")
