@@ -2,6 +2,9 @@ use super::*;
 use axum::routing::{on, MethodFilter};
 use serde::Deserialize;
 
+#[path = "checkout.rs"]
+mod checkout;
+
 #[derive(Clone, Copy)]
 struct Route {
     path: &'static str,
@@ -63,7 +66,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
             ),
         );
     }
-    router
+    checkout::routes(router)
 }
 
 #[derive(Deserialize)]
