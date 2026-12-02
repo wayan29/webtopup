@@ -27,6 +27,7 @@ use checkout::*;
 use list::*;
 use mappers::*;
 use provider::*;
+pub(crate) use public::run_checkout_preview;
 pub use public::{check_public, create_public};
 use types::*;
 use utils::*;

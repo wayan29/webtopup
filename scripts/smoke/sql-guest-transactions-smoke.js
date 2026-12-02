@@ -46,6 +46,33 @@ async function main() {
   assert.equal(await replay.text(), firstBody, 'idempotent replay body must be identical');
   const count = await client.query('SELECT count(*)::int AS count FROM guest_transactions WHERE idempotency_key IS NOT NULL AND target = $1', [body.target]);
   assert.equal(count.rows[0].count, 1, 'replay must create exactly one guest transaction');
+  const created = JSON.parse(firstBody);
+  assert.deepEqual(Object.keys(created.transaction), ['invoiceNumber'], 'checkout returns only the invoice identity');
+  const invoiceNumber = created.transaction.invoiceNumber;
+  const check = whatsapp => fetch(new URL('/api/v2/guest-transactions/check', origin), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ invoiceNumber, whatsapp }), signal: AbortSignal.timeout(15000),
+  });
+  const missingProof = await check('');
+  assert.equal(missingProof.status, 400, 'lookup requires identity proof');
+  const wrongProof = await check('6280000000000');
+  assert.equal(wrongProof.status, 404, 'wrong contact cannot retrieve an invoice');
+  const checked = await check(body.whatsapp);
+  assert.equal(checked.status, 200, 'correct invoice/contact pair can retrieve payment details');
+  const details = await checked.json();
+  assert.deepEqual(Object.keys(details).filter(key => !['serverId', 'sn'].includes(key)).sort(), ['invoiceNumber', 'product', 'target', 'amount', 'adminFee', 'uniqueCode', 'totalAmount', 'paymentMethod', 'paymentStatus', 'transactionStatus', 'expiredAt', 'createdAt'].sort());
+  assert.deepEqual(Object.keys(details.product), ['name']);
+  assert.deepEqual(Object.keys(details.paymentMethod).sort(), ['name', 'accountNumber', 'accountName'].sort());
+  assert.equal(details.invoiceNumber, invoiceNumber);
+  assert.equal(details.target, body.target);
+  let blocked;
+  for (let attempt = 0; attempt < 11; attempt += 1) {
+    const response = await check(body.whatsapp);
+    if (response.status === 429) { blocked = response; break; }
+    assert.equal(response.status, 200, 'lookup stays available until its existing rate limit');
+  }
+  assert.ok(blocked, 'guest lookup retains the ten-request rate limit');
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0, 'blocked lookup provides retry timing');
   console.log(JSON.stringify({ ok: true, scenario: 'guest-checkout-idempotency', status: first.status }));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => client.end());

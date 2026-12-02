@@ -14,15 +14,12 @@ import {
 import { apiV2 } from '../api';
 
 interface GuestTransaction {
-    _id: string;
     invoiceNumber: string;
     product: {
         name: string;
-        code: string;
     };
     target: string;
     serverId?: string;
-    whatsapp: string;
     amount: number;
     adminFee: number;
     uniqueCode: number;
@@ -44,10 +41,10 @@ export default function CheckTransaction() {
     const navigate = useNavigate();
     const location = useLocation();
     const invoiceFromUrl = searchParams.get('invoice') || '';
-    const whatsappFromUrl = searchParams.get('whatsapp') || '';
+    const whatsappFromState = typeof location.state?.whatsapp === 'string' ? location.state.whatsapp : '';
 
     const [invoice, setInvoice] = useState(invoiceFromUrl);
-    const [whatsapp, setWhatsapp] = useState(whatsappFromUrl);
+    const [whatsapp, setWhatsapp] = useState(whatsappFromState);
     const [transaction, setTransaction] = useState<GuestTransaction | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -60,9 +57,7 @@ export default function CheckTransaction() {
         setLoading(true);
         setError('');
         try {
-            const params = { whatsapp: phone };
-            const res = await apiV2
-                .get(`/guest-transactions/check/${inv}`, { params });
+            const res = await apiV2.post('/guest-transactions/check', { invoiceNumber: inv, whatsapp: phone });
             setTransaction(res.data);
         } catch (err: any) {
             setError(err.response?.data?.message || 'Transaksi tidak ditemukan');
@@ -73,10 +68,10 @@ export default function CheckTransaction() {
     };
 
     useEffect(() => {
-        if (invoiceFromUrl && whatsappFromUrl) {
-            fetchTransaction(invoiceFromUrl, whatsappFromUrl);
+        if (invoiceFromUrl && whatsappFromState) {
+            fetchTransaction(invoiceFromUrl, whatsappFromState);
         }
-    }, [invoiceFromUrl, whatsappFromUrl]);
+    }, [invoiceFromUrl, whatsappFromState]);
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
@@ -86,10 +81,13 @@ export default function CheckTransaction() {
             return;
         }
 
-        navigate(
-            `/check-transaction?invoice=${encodeURIComponent(trimmedInvoice)}&whatsapp=${encodeURIComponent(trimmedWhatsapp)}`
-        );
-        fetchTransaction(trimmedInvoice, trimmedWhatsapp);
+        if (invoiceFromUrl === trimmedInvoice && whatsappFromState === trimmedWhatsapp) {
+            fetchTransaction(trimmedInvoice, trimmedWhatsapp);
+        } else {
+            navigate(`${location.pathname}?invoice=${encodeURIComponent(trimmedInvoice)}`, {
+                state: { whatsapp: trimmedWhatsapp },
+            });
+        }
     };
 
     const handleCopy = (text: string) => {
@@ -359,7 +357,7 @@ export default function CheckTransaction() {
                 )}
 
                 {/* Empty State */}
-                {!loading && !transaction && !error && !invoiceFromUrl && !whatsappFromUrl && (
+                {!loading && !transaction && !error && !invoiceFromUrl && !whatsappFromState && (
                     <div className="text-center py-12">
                         <Search className="ui-text-muted mx-auto mb-4 h-16 w-16 opacity-60" />
                         <p className="ui-text-muted">Masukkan invoice dan WhatsApp untuk melihat status transaksi</p>

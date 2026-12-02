@@ -73,7 +73,7 @@ where
     let row = sqlx::query(
         "SELECT s.id AS flash_sale_id, s.name AS flash_sale_name, s.end_date, \
                 fp.product_id, fp.discount_type, fp.discount_value, fp.stock, fp.sold_count, \
-                p.price_basic \
+                p.price_basic AS base_price \
            FROM content_flash_products fp \
            JOIN content_flash_sales s ON s.id = fp.flash_sale_id \
            JOIN products p ON p.id = fp.product_id \

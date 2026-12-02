@@ -17,8 +17,10 @@ pub struct GuestTransactionsQuery {
 }
 
 #[derive(Deserialize)]
-pub struct CheckGuestTransactionQuery {
-    pub(super) whatsapp: Option<String>,
+#[serde(rename_all = "camelCase")]
+pub struct CheckGuestTransactionPayload {
+    pub(super) invoice_number: String,
+    pub(super) whatsapp: String,
 }
 
 #[derive(Deserialize)]
@@ -176,19 +178,12 @@ pub(super) struct PaymentMethodBrief {
 
 #[derive(Serialize, serde::Deserialize)]
 pub(super) struct GuestTransactionCheckItem {
-    #[serde(rename = "_id")]
-    pub(super) id: String,
     #[serde(rename = "invoiceNumber")]
     pub(super) invoice_number: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) user: Option<String>,
     pub(super) product: ProductCheckBrief,
     pub(super) target: String,
     #[serde(rename = "serverId", skip_serializing_if = "Option::is_none")]
     pub(super) server_id: Option<String>,
-    pub(super) whatsapp: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) email: Option<String>,
     pub(super) amount: i64,
     #[serde(rename = "adminFee")]
     pub(super) admin_fee: i64,
@@ -196,6 +191,24 @@ pub(super) struct GuestTransactionCheckItem {
     pub(super) unique_code: i64,
     #[serde(rename = "totalAmount")]
     pub(super) total_amount: i64,
+    #[serde(
+        rename = "baseAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) base_amount: Option<i64>,
+    #[serde(
+        rename = "discountVoucherCode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) discount_voucher_code: Option<String>,
+    #[serde(
+        rename = "discountAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) discount_amount: Option<i64>,
     #[serde(rename = "paymentMethod")]
     pub(super) payment_method: PaymentMethodCheckBrief,
     #[serde(rename = "paymentStatus")]
@@ -206,39 +219,18 @@ pub(super) struct GuestTransactionCheckItem {
     pub(super) expired_at: String,
     #[serde(rename = "createdAt")]
     pub(super) created_at: String,
-    #[serde(rename = "updatedAt")]
-    pub(super) updated_at: String,
-    #[serde(rename = "__v", skip_serializing_if = "Option::is_none")]
-    pub(super) version: Option<i64>,
-    #[serde(rename = "paidAt", skip_serializing_if = "Option::is_none")]
-    pub(super) paid_at: Option<String>,
-    #[serde(rename = "vendorTrxId", skip_serializing_if = "Option::is_none")]
-    pub(super) vendor_trx_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) sn: Option<String>,
-    #[serde(rename = "statusUpdateNote", skip_serializing_if = "Option::is_none")]
-    pub(super) status_update_note: Option<String>,
-    #[serde(rename = "statusUpdatedAt", skip_serializing_if = "Option::is_none")]
-    pub(super) status_updated_at: Option<String>,
-    #[serde(rename = "statusUpdatedBy", skip_serializing_if = "Option::is_none")]
-    pub(super) status_updated_by: Option<String>,
 }
 
 #[derive(Serialize, serde::Deserialize)]
 pub(super) struct ProductCheckBrief {
-    #[serde(rename = "_id")]
-    pub(super) id: String,
-    pub(super) code: String,
     pub(super) name: String,
 }
 
 #[derive(Serialize, serde::Deserialize)]
 pub(super) struct PaymentMethodCheckBrief {
-    #[serde(rename = "_id")]
-    pub(super) id: String,
     pub(super) name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) category: Option<String>,
     #[serde(rename = "accountNumber", skip_serializing_if = "Option::is_none")]
     pub(super) account_number: Option<String>,
     #[serde(rename = "accountName", skip_serializing_if = "Option::is_none")]
@@ -247,9 +239,15 @@ pub(super) struct PaymentMethodCheckBrief {
 
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct GuestCreatedTransaction {
+    pub(super) invoice_number: String,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct GuestCreateResponse {
-    pub(super) message: &'static str,
-    pub(super) transaction: GuestTransactionCheckItem,
+    pub(super) message: String,
+    pub(super) transaction: GuestCreatedTransaction,
     pub(super) payment_info: GuestPaymentInfo,
 }
 
@@ -263,10 +261,94 @@ pub(super) struct GuestPaymentInfo {
     pub(super) admin_fee: i64,
     pub(super) unique_code: i64,
     pub(super) total_amount: i64,
+    #[serde(
+        rename = "baseAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) base_amount: Option<i64>,
+    #[serde(
+        rename = "discountVoucherCode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) discount_voucher_code: Option<String>,
+    #[serde(
+        rename = "discountAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) discount_amount: Option<i64>,
     pub(super) expired_at: String,
 }
 
 #[derive(Serialize)]
 pub(super) struct OwnedErrorResponse {
     pub(super) message: String,
+}
+
+#[cfg(test)]
+mod public_contract_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn guest_lookup_requires_both_identity_fields_in_json() {
+        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(
+            json!({"invoiceNumber":"INV1"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(
+            json!({"whatsapp":"628123456789"})
+        )
+        .is_err());
+        let payload: CheckGuestTransactionPayload =
+            serde_json::from_value(json!({"invoiceNumber":"INV1","whatsapp":"628123456789"}))
+                .unwrap();
+        assert_eq!(payload.invoice_number, "INV1");
+        assert_eq!(payload.whatsapp, "628123456789");
+    }
+
+    #[test]
+    fn guest_lookup_exposes_only_ui_fields_even_when_source_has_internal_data() {
+        let public = json!({
+            "invoiceNumber":"INV1", "product":{"name":"Product"}, "target":"customer",
+            "serverId":"server", "amount":10000, "adminFee":100, "uniqueCode":123,
+            "totalAmount":10223, "paymentMethod":{"name":"Bank","accountNumber":"123","accountName":"Shop"},
+            "paymentStatus":"paid", "transactionStatus":"success", "expiredAt":"expiry",
+            "createdAt":"creation", "sn":"customer-token"
+        });
+        let mut internal = public.clone();
+        for key in [
+            "_id",
+            "user",
+            "email",
+            "whatsapp",
+            "vendorTrxId",
+            "statusUpdateNote",
+            "statusUpdatedBy",
+            "statusUpdatedAt",
+            "updatedAt",
+            "__v",
+            "snapshot",
+        ] {
+            internal[key] = json!("private");
+        }
+        internal["product"]["vendorName"] = json!("provider");
+        internal["product"]["code"] = json!("provider-sku");
+        internal["paymentMethod"]["category"] = json!("internal-category");
+        let dto: GuestTransactionCheckItem = serde_json::from_value(internal).unwrap();
+        assert_eq!(serde_json::to_value(dto).unwrap(), public);
+    }
+
+    #[test]
+    fn historical_checkout_replay_is_projected_to_minimal_public_contract() {
+        let payment = json!({"bankName":"Bank","accountNumber":"123","accountName":"Shop","amount":10000,"adminFee":100,"uniqueCode":123,"totalAmount":10223,"expiredAt":"expiry"});
+        let old_response = json!({"message":"created","transaction":{"invoiceNumber":"INV1","_id":"internal-id","user":"member-id","email":"private@example.com","vendorTrxId":"provider-id","snapshot":{"vendorSku":"secret"}},"paymentInfo":payment});
+        let dto: GuestCreateResponse = serde_json::from_value(old_response).unwrap();
+        assert_eq!(
+            serde_json::to_value(dto).unwrap(),
+            json!({"message":"created","transaction":{"invoiceNumber":"INV1"},"paymentInfo":payment})
+        );
+    }
 }

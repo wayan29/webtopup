@@ -1,3 +1,4 @@
+mod checkout_fixture;
 #[path = "postgres_auth.rs"]
 mod postgres_auth;
 mod routes;
@@ -17,6 +18,9 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if env::args().nth(1).as_deref() == Some("checkout-preview") {
+        return routes::guest_transactions::run_checkout_preview().await;
+    }
     dotenvy::dotenv().ok();
     let telemetry = telemetry::init_tracing()?;
 

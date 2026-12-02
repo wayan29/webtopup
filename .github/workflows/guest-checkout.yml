@@ -1,0 +1,56 @@
+name: Guest checkout tests
+
+on:
+  pull_request:
+    paths:
+      - 'rust-api/**'
+      - '.github/workflows/guest-checkout.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  guest-checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust-api
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: checkout-fixture
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run checkout unit tests
+        run: >-
+          cargo test --locked --bin webtopup-rust-api routes::guest_transactions::public::tests::
+
+      - name: Run checkout HTTP and JSON regressions
+        env:
+          CHECKOUT_FIXTURE_POSTGRES: postgresql://postgres:checkout-fixture@127.0.0.1:55432/postgres
+          CHECKOUT_FIXTURE_REDIS: redis://127.0.0.1:56379/
+        run: >-
+          cargo test --locked --bin webtopup-rust-api routes::guest_transactions::public::tests:: -- --ignored --test-threads=4
