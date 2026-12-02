@@ -66,6 +66,7 @@ impl Upstream {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(15))
             .build()?;
@@ -74,6 +75,22 @@ impl Upstream {
             origin,
             secret,
         })
+    }
+
+    pub(super) fn request(
+        &self,
+        method: Method,
+        path: &str,
+        trace: &HeaderValue,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("http://{}{path}", self.origin))
+            .header("x-api-v2-proxy-secret", self.secret.clone())
+            .header("x-webtopup-correlation-id", trace)
+    }
+
+    pub(super) fn secret(&self) -> &[u8] {
+        self.secret.as_bytes()
     }
 }
 

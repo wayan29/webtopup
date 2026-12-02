@@ -11,6 +11,8 @@ use regex::RegexSet;
 use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
+#[path = "document_gateway/auth.rs"]
+mod auth;
 #[path = "document_gateway/public_api.rs"]
 mod public_api;
 
@@ -121,12 +123,21 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-fn router(client_dist: PathBuf, uploads: PathBuf, upstream: public_api::Upstream) -> Router {
+fn router(
+    client_dist: PathBuf,
+    uploads: PathBuf,
+    upstream: public_api::Upstream,
+    auth: Option<auth::Config>,
+) -> Router {
     let index = ServeFile::new(client_dist.join("index.html"));
     let document_fallback = Router::new().fallback(document).with_state(index);
     let asset_fallback: Router = Router::new().fallback(missing_asset);
     let api: Router = Router::new().fallback(api_not_found);
-    let public_api = public_api::router(upstream).fallback(api_not_found);
+    let mut public_api = public_api::router(upstream);
+    if let Some(auth) = auth {
+        public_api = public_api.merge(auth::router(auth));
+    }
+    let public_api = public_api.fallback(api_not_found);
     Router::new()
         // Reserve both namespaces rather than forwarding arbitrary paths to the private Rust API.
         .nest("/api", api.clone())
@@ -174,7 +185,13 @@ async fn main() -> anyhow::Result<()> {
         "Axum document gateway listening on http://{}",
         listener.local_addr()?
     );
-    axum::serve(listener, router(dist, uploads, upstream)).await?;
+    let auth = auth::Config::from_env(upstream.clone())?;
+    let app = router(dist, uploads, upstream, auth);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -212,6 +229,7 @@ mod tests {
             PathBuf::new(),
             PathBuf::new(),
             public_api::Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            None,
         );
         let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -318,6 +336,7 @@ mod tests {
             PathBuf::new(),
             PathBuf::new(),
             public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
         );
         let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
