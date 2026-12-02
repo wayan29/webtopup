@@ -2,7 +2,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -11,12 +11,29 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-const ROUTES: [(&str, &str, bool); 5] = [
+const ROUTES: &[(&str, &str, bool)] = &[
     ("/health", "/health", false),
     ("/ping", "/v2/ping", false),
     ("/categories", "/v2/categories", true),
     ("/operators", "/v2/operators", true),
     ("/product-types", "/v2/product-types", true),
+    ("/products", "/v2/products", true),
+    ("/articles", "/v2/articles", true),
+    ("/payment-methods", "/v2/payment-methods", true),
+    ("/payment-categories", "/v2/payment-categories", true),
+    ("/flash-sales/active", "/v2/flash-sales/active", true),
+    ("/rewards", "/v2/rewards", true),
+    ("/settings/public", "/v2/settings/public", true),
+    ("/sliders", "/v2/sliders", true),
+];
+const DETAIL_ROUTES: &[(&str, &str)] = &[
+    ("/categories/{id}", "/v2/categories"),
+    ("/operators/{id}", "/v2/operators"),
+    ("/product-types/{id}", "/v2/product-types"),
+    ("/products/{id}", "/v2/products"),
+    ("/articles/{slug}", "/v2/articles"),
+    ("/flash-sales/price/{id}", "/v2/flash-sales/price"),
+    ("/rewards/{id}", "/v2/rewards"),
 ];
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -62,12 +79,30 @@ impl Upstream {
 
 pub(super) fn router(upstream: Upstream) -> Router {
     let mut router = Router::new();
-    for (path, target, cacheable) in ROUTES {
+    for &(path, target, cacheable) in ROUTES {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
-                forward(upstream, request, target, cacheable)
+                forward(upstream, request, target, None, cacheable)
             }),
+        );
+    }
+    for &(path, target) in DETAIL_ROUTES {
+        router = router.route(
+            path,
+            get(
+                move |State(upstream): State<Upstream>,
+                      Path(segment): Path<String>,
+                      request: Request| async move {
+                    if matches!(segment.as_str(), "." | "..")
+                        || segment.contains(['/', '\\', '%'])
+                        || segment.chars().any(char::is_control)
+                    {
+                        return super::api_not_found().await;
+                    }
+                    forward(upstream, request, target, Some(&segment), true).await
+                },
+            ),
         );
     }
     router
@@ -79,11 +114,12 @@ async fn forward(
     upstream: Upstream,
     request: Request,
     target: &'static str,
+    segment: Option<&str>,
     cacheable: bool,
 ) -> Response {
     let (request, _) = request.into_parts();
     let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).expect("hex trace ID");
-    let mut response = match fetch(&upstream, &request, target, &trace).await {
+    let mut response = match fetch(&upstream, &request, target, segment, &trace).await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(route = target, %error, "public API upstream failed");
@@ -94,6 +130,12 @@ async fn forward(
                 .into_response()
         }
     };
+    if matches!(target, "/v2/settings/public" | "/v2/sliders") {
+        response
+            .headers_mut()
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-cache"));
+    }
     if !cacheable
         || response.status().is_client_error()
         || response.status().is_server_error()
@@ -139,10 +181,16 @@ async fn fetch(
     upstream: &Upstream,
     request: &axum::http::request::Parts,
     target: &str,
+    segment: Option<&str>,
     trace: &HeaderValue,
 ) -> anyhow::Result<Response> {
     // The registered route, not client path or forwarding headers, selects the target.
     let mut url = reqwest::Url::parse(&format!("http://{}{target}", upstream.origin))?;
+    if let Some(segment) = segment {
+        url.path_segments_mut()
+            .expect("HTTP URL supports path segments")
+            .push(segment);
+    }
     url.set_query(request.uri.query());
     let mut outbound = upstream
         .client
