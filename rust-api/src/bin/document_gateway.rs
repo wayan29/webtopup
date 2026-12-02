@@ -190,6 +190,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_and_content_reads_preserve_paths_and_revalidation() {
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().fallback(|request: Request| async move {
+            let uri = request.uri();
+            let etag = [("etag", "\"public-v2\"")];
+            if request
+                .headers()
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|value| value == "\"public-v2\"")
+            {
+                return (StatusCode::NOT_MODIFIED, etag).into_response();
+            }
+            (etag, Json(json!({"target": uri.to_string()}))).into_response()
+        });
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in [
+            "categories/fixture",
+            "operators/fixture",
+            "product-types/fixture",
+            "products/fixture",
+            "products?search=a%2Bb",
+            "articles",
+            "articles/panduan-%E2%98%95?lang=id",
+            "payment-methods",
+            "payment-categories",
+            "flash-sales/active",
+            "flash-sales/price/fixture",
+            "rewards",
+            "rewards/fixture",
+            "settings/public",
+            "sliders",
+        ] {
+            let response = client.get(format!("{base}/{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap(),
+                json!({"target": format!("/v2/{path}")})
+            );
+        }
+        for path in ["settings/public", "sliders"] {
+            let response = client
+                .get(format!("{base}/{path}"))
+                .header(header::IF_NONE_MATCH, "\"public-v2\"")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+            assert_eq!(response.headers()[header::ETAG], "\"public-v2\"");
+            assert!(response.bytes().await.unwrap().is_empty());
+        }
+        for (method, path) in [
+            (Method::POST, "articles"),
+            (Method::PUT, "products/fixture"),
+            (Method::GET, "products/admin/all"),
+            (Method::GET, "payment-methods/active"),
+            (Method::GET, "leaderboard"),
+            (Method::GET, "articles/one%2Ftwo"),
+            (Method::GET, "articles/one%252Ftwo"),
+        ] {
+            let response = client
+                .request(method, format!("{base}/{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn public_reads_preserve_contract_without_forwarding_credentials_or_other_routes() {
         const SECRET: &str = "fixture-secret-only-for-local-tests";
         let source = bind().await;
