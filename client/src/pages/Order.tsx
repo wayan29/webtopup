@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import { 
     ArrowLeft, 
@@ -31,6 +31,7 @@ import {
     type GuestCheckoutSubmissionState,
 } from '../api/guestCheckoutSubmission';
 import { useAuthStore } from '../store/useAuthStore';
+import { sanitizeRichHtml } from '../lib/sanitizeRichHtml';
 import OperatorIcon from '../components/OperatorIcon';
 import HomeCountdown from '../components/HomeCountdown';
 import TurnstileField, { type TurnstileFieldHandle } from '../components/TurnstileField';
@@ -217,6 +218,10 @@ export default function Order() {
     const [productType, setProductType] = useState<ProductType | null>(null);
     const [products, setProducts] = useState<Product[]>([]);
     const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
+    const productDescriptionHtml = useMemo(
+        () => sanitizeRichHtml(productType?.description ?? '', true),
+        [productType?.description]
+    );
     
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
@@ -798,7 +803,7 @@ export default function Order() {
                             {productType?.description ? (
                                 <div 
                                     className="prose prose-sm prose-invert max-w-none leading-relaxed prose-headings:text-[var(--ui-text)] prose-p:text-[var(--ui-text-muted)] prose-strong:text-[var(--ui-text)] prose-li:text-[var(--ui-text-muted)]"
-                                    dangerouslySetInnerHTML={{ __html: productType.description.replace(/\n/g, '<br/>') }}
+                                    dangerouslySetInnerHTML={{ __html: productDescriptionHtml }}
                                 />
                             ) : (
                                 <p className="whitespace-pre-line leading-relaxed">{operator?.description}</p>
