@@ -27,7 +27,7 @@ const operator = {
   userIdLabel: 'Nomor Tujuan',
 };
 
-const description = '<p>Deskripsi <strong>aman</strong><br><a href="https://example.com" rel="noopener noreferrer">Panduan</a></p>';
+const description = '<p>Deskripsi <strong>aman</strong>\r\n<a href="https://example.com" rel="noopener noreferrer">Panduan</a><a href="data:text/plain,fixture">Tautan tertanam</a><span style="display:none">Teks tetap terlihat</span></p>';
 const productType = {
   _id: '507f1f77bcf86cd799439012',
   name: 'Jenis Uji',
@@ -54,7 +54,7 @@ const article = {
   title: 'Artikel Uji',
   slug: 'artikel-uji',
   excerpt: 'Ringkasan artikel uji',
-  content: '<p>Isi artikel</p>',
+  content: '<p>Isi <em>artikel</em> <a href="/articles">Artikel lainnya</a><img alt="Gambar tertanam" src="data:image/png;base64,AA=="><span style="display:none">Paragraf tetap terlihat</span></p>',
   category: 'Umum',
   status: 'published',
   createdAt: '2026-07-31T00:00:00.000Z',
@@ -181,7 +181,17 @@ test.describe('tracked public behavior', () => {
     const link = rendered.getByRole('link', { name: 'Panduan' });
     await expect(link).toHaveAttribute('href', 'https://example.com');
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    await expect(rendered.locator('script, style, iframe, [onclick], [onerror], a[href^="http:"], a[href^="javascript:"], a[href^="data:"]')).toHaveCount(0);
+    await expect(rendered.getByText('Tautan tertanam')).not.toHaveAttribute('href');
+    await expect(rendered.getByText('Teks tetap terlihat')).toBeVisible();
+  });
+
+  test('article preserves formatting and local links without embedded images or inline styles', async ({ page }) => {
+    await page.goto(`/articles/${article.slug}`);
+    const rendered = page.locator('.prose').filter({ hasText: 'Isi artikel' });
+    await expect(rendered.locator('em')).toHaveText('artikel');
+    await expect(rendered.getByRole('link', { name: 'Artikel lainnya' })).toHaveAttribute('href', '/articles');
+    await expect(rendered.locator('[alt="Gambar tertanam"]')).not.toHaveAttribute('src');
+    await expect(rendered.getByText('Paragraf tetap terlihat')).toBeVisible();
   });
 });
 

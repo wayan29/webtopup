@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiV2 } from '../api';
 import { getAssetUrl } from '../lib/assetUrl';
+import { sanitizeRichHtml } from '../lib/sanitizeRichHtml';
 import { Loader2, FileText, Calendar, ChevronRight, X, ArrowLeft } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
@@ -61,18 +62,8 @@ export default function Articles() {
         return getAssetUrl(image);
     };
 
-    const sanitizeArticleHtml = (value: string) => value
-        .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-        .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, '')
-        .replace(/<(iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*>[\s\S]*?<\/\1>/gi, '')
-        .replace(/<(iframe|object|embed|form|input|button|textarea|select|meta|link|base)([^>]*)\/?>/gi, '')
-        .replace(/\s(on[a-z]+)\s*=\s*(["']).*?\2/gi, '')
-        .replace(/\s(on[a-z]+)\s*=\s*[^\s>]+/gi, '')
-        .replace(/\s(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '')
-        .replace(/\s(href|src)\s*=\s*(["'])\s*data:text\/html[^"']*\2/gi, '');
-
     const selectedArticleHtml = useMemo(
-        () => (selectedArticle ? sanitizeArticleHtml(selectedArticle.content) : ''),
+        () => (selectedArticle ? sanitizeRichHtml(selectedArticle.content) : ''),
         [selectedArticle]
     );
 
