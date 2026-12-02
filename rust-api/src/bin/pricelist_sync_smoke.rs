@@ -39,33 +39,44 @@ async fn reset_attempt(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // No dotenv: the operator must deliberately provide a disposable database.
-    let database = std::env::var("DATABASE_URL")?;
+    // Never use the application's DATABASE_URL. Require a dedicated local fixture.
+    const FIXTURE_DB: &str = "webtopup_ci_pricelist_smoke";
+    let database = std::env::var("PRICELIST_SMOKE_DATABASE_URL")?;
     let parsed = url::Url::parse(&database)?;
     anyhow::ensure!(
-        parsed
-            .path()
-            .trim_start_matches('/')
-            .starts_with("webtopup_ci_"),
-        "requires disposable webtopup_ci_* database"
+        matches!(parsed.scheme(), "postgres" | "postgresql")
+            && parsed.host_str() == Some("127.0.0.1")
+            && parsed.path().strip_prefix('/') == Some(FIXTURE_DB)
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "requires the dedicated loopback database {FIXTURE_DB}"
     );
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
         .connect(&database)
         .await?;
-    // Run after repository migrations. This executable mutates only a disposable DB.
-    sqlx::query("DELETE FROM provider_pricelist_sync")
-        .execute(&pool)
+    let actual: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
         .await?;
-    sqlx::query("INSERT INTO provider_pricelist_sync(provider) VALUES('digiflazz')")
-        .execute(&pool)
-        .await?;
-    sqlx::query("DELETE FROM provider_pricelist WHERE provider='digiflazz'")
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO provider_pricelist(provider,sku,data) VALUES('digiflazz','OLD','{\"buyer_sku_code\":\"OLD\"}')").execute(&pool).await?;
+    anyhow::ensure!(
+        actual == FIXTURE_DB,
+        "connected database does not match fixture"
+    );
     let initial = pricelist_sync::settings(&pool).await?;
-    assert!(!initial.enabled && initial.interval_minutes == 30 && initial.next_run_at.is_none());
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider_pricelist")
+        .fetch_one(&pool)
+        .await?;
+    anyhow::ensure!(
+        rows == 0
+            && !initial.enabled
+            && initial.interval_minutes == 30
+            && initial.next_run_at.is_none()
+            && initial.last_attempt_at.is_none()
+            && initial.last_success_at.is_none()
+            && !initial.running,
+        "requires a freshly migrated fixture database"
+    );
+    sqlx::query("INSERT INTO provider_pricelist(provider,sku,data) VALUES('digiflazz','OLD','{\"buyer_sku_code\":\"OLD\"}')").execute(&pool).await?;
     for minutes in [15, 30, 60] {
         let saved = pricelist_sync::save_settings(
             &pool,
