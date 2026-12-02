@@ -9,6 +9,13 @@ const WINDOW: i64 = 900_000;
 const LIMIT: &str = r#"
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
+-- Inspect the epoch and update the marker in the same operation as admission.
+local run_id = string.match(redis.call('INFO', 'server'), '\nrun_id:(%S+)')
+if not run_id then return redis.error_reply('Missing Redis run_id') end
+if redis.call('GET', KEYS[4]) ~= run_id then
+    redis.call('SET', KEYS[3], tostring(now + window), 'PX', window)
+    redis.call('SET', KEYS[4], run_id)
+end
 local blocked = tonumber(redis.call('GET', KEYS[2]))
 if blocked and blocked > now then return blocked end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
@@ -83,10 +90,11 @@ impl Limiter {
                 let now = chrono::Utc::now().timestamp_millis();
                 let until: i64 = redis::cmd("EVAL")
                     .arg(LIMIT)
-                    .arg(3)
+                    .arg(4)
                     .arg(format!("{}:rl:hits:{bucket}", self.namespace))
                     .arg(format!("{}:rl:block:{bucket}", self.namespace))
                     .arg(format!("{}:rl:warmup", self.namespace))
+                    .arg(format!("{}:rl:epoch:runid", self.namespace))
                     .arg(now)
                     .arg(WINDOW)
                     .arg(max)
