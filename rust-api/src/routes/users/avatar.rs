@@ -146,7 +146,22 @@ pub async fn delete_staff_me_avatar(
         }
         Err(error) => return error.into_response(),
     };
-    let previous=match sqlx::query_scalar::<_,String>("UPDATE users SET avatar_url='',updated_at=now() WHERE id=$1 AND role IN ('owner','admin','cs') RETURNING avatar_url").bind(staff.id).fetch_optional(&state.pg_pool).await{Ok(Some(value))=>value,Ok(None)=>return not_found("Akun staff tidak ditemukan"),Err(_)=>return internal_error()};
+    let previous = match sqlx::query_scalar::<_, String>(
+        "WITH previous AS (
+             SELECT id, avatar_url FROM users
+             WHERE id = $1 AND role IN ('owner', 'admin', 'cs') FOR UPDATE
+         )
+         UPDATE users AS u SET avatar_url = '', updated_at = now()
+         FROM previous WHERE u.id = previous.id RETURNING previous.avatar_url",
+    )
+    .bind(staff.id)
+    .fetch_optional(&state.pg_pool)
+    .await
+    {
+        Ok(Some(value)) => value,
+        Ok(None) => return not_found("Akun staff tidak ditemukan"),
+        Err(_) => return internal_error(),
+    };
     remove_stored_avatar(&previous);
     Json(serde_json::json!({"message":"Foto profil berhasil dihapus","avatarUrl":""}))
         .into_response()
