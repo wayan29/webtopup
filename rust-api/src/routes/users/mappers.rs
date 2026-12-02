@@ -44,10 +44,24 @@ pub(super) fn my_profile_from_sql(user: &crate::sql_auth::User) -> MyProfile {
 
 pub(super) fn preferences_from_sql(value: &serde_json::Value) -> MyPreferences {
     MyPreferences {
-        email_notifications: value.get("emailNotifications").and_then(serde_json::Value::as_bool).unwrap_or(true),
-        sms_notifications: value.get("smsNotifications").and_then(serde_json::Value::as_bool).unwrap_or(false),
-        show_balance: value.get("showBalance").and_then(serde_json::Value::as_bool).unwrap_or(true),
-        ui_theme: value.get("uiTheme").and_then(serde_json::Value::as_str).filter(|value| !value.is_empty()).unwrap_or("ember-premium").to_owned(),
+        email_notifications: value
+            .get("emailNotifications")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        sms_notifications: value
+            .get("smsNotifications")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        show_balance: value
+            .get("showBalance")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        ui_theme: value
+            .get("uiTheme")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("ember-premium")
+            .to_owned(),
     }
 }
 

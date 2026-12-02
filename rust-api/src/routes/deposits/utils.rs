@@ -23,7 +23,6 @@ pub(super) fn round_percent(amount: i64, percent: f64) -> i64 {
     ((amount as f64 * percent) / 100.0).round() as i64
 }
 
-
 pub(super) fn generate_unique_code() -> i64 {
     (rand::random::<u32>() % 999 + 1) as i64
 }

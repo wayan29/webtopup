@@ -161,14 +161,15 @@ pub async fn points_adjust(
         Ok(tx) => tx,
         Err(_) => return unavailable(),
     };
-    let current_points = match sqlx::query_scalar::<_, i64>("SELECT points FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user_id)
-        .fetch_optional(&mut *tx)
-        .await
-    {
-        Ok(points) => points,
-        Err(_) => return internal_error(),
-    };
+    let current_points =
+        match sqlx::query_scalar::<_, i64>("SELECT points FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(points) => points,
+            Err(_) => return internal_error(),
+        };
     let Some(current_points) = current_points else {
         return status_message(axum::http::StatusCode::NOT_FOUND, "User not found");
     };
@@ -361,28 +362,21 @@ pub async fn points_history(
         Ok(value) => value.max(1),
         Err(_) => return unavailable(),
     };
-    let points_per_transaction = match site_setting_i64(
-        &state.pg_pool,
-        POINTS_PER_TRANSACTION_KEY,
-        100,
-    )
-    .await
-    {
-        Ok(value) => value.max(1),
-        Err(_) => return unavailable(),
-    };
-    let total_earned = match sum_points(&state.pg_pool, Some(user_ref.as_str()), "earn", false)
-        .await
-    {
-        Ok(total) => total,
-        Err(_) => return unavailable(),
-    };
-    let total_redeemed = match sum_points(&state.pg_pool, Some(user_ref.as_str()), "redeem", true)
-        .await
-    {
-        Ok(total) => total,
-        Err(_) => return unavailable(),
-    };
+    let points_per_transaction =
+        match site_setting_i64(&state.pg_pool, POINTS_PER_TRANSACTION_KEY, 100).await {
+            Ok(value) => value.max(1),
+            Err(_) => return unavailable(),
+        };
+    let total_earned =
+        match sum_points(&state.pg_pool, Some(user_ref.as_str()), "earn", false).await {
+            Ok(total) => total,
+            Err(_) => return unavailable(),
+        };
+    let total_redeemed =
+        match sum_points(&state.pg_pool, Some(user_ref.as_str()), "redeem", true).await {
+            Ok(total) => total,
+            Err(_) => return unavailable(),
+        };
     let total_pages = std::cmp::max(1, (total + limit - 1) / limit);
     let items = rows
         .iter()

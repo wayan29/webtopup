@@ -117,13 +117,12 @@ fn sanitize_audit_value_with_context(
                 if is_sensitive_audit_metadata_key(key) && !ordering_evidence {
                     sanitized.insert(key.clone(), Value::String(AUDIT_REDACTION.to_string()));
                 } else {
-                    let child_context = if context == AuditSanitizeContext::SliderRoot
-                        && key == "ordering"
-                    {
-                        AuditSanitizeContext::SliderOrdering
-                    } else {
-                        AuditSanitizeContext::Default
-                    };
+                    let child_context =
+                        if context == AuditSanitizeContext::SliderRoot && key == "ordering" {
+                            AuditSanitizeContext::SliderOrdering
+                        } else {
+                            AuditSanitizeContext::Default
+                        };
                     sanitized.insert(
                         key.clone(),
                         sanitize_audit_value_with_context(entry, depth + 1, child_context),
@@ -240,7 +239,9 @@ mod tests {
         let map = sanitized_wide.as_object().unwrap();
         assert_eq!(map.len(), 100);
         assert!(map.keys().all(|key| {
-            let index = key.strip_prefix('k').and_then(|value| value.parse::<usize>().ok());
+            let index = key
+                .strip_prefix('k')
+                .and_then(|value| value.parse::<usize>().ok());
             index.is_some_and(|index| index < 120)
         }));
         assert!(map.len() < wide.len());

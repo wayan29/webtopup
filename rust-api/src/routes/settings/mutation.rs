@@ -34,9 +34,8 @@ use super::{
     responses::{internal_error, status_message},
     snapshot::with_revision_field,
     store::{
-        audit, bump_revision, completed_replay_body, freeze, lock_revision,
-        load_settings_in_tx, mutation_key, replay, trusted_correlation,
-        upsert_setting, SETTINGS_DOMAIN,
+        audit, bump_revision, completed_replay_body, freeze, load_settings_in_tx, lock_revision,
+        mutation_key, replay, trusted_correlation, upsert_setting, SETTINGS_DOMAIN,
     },
 };
 
@@ -78,7 +77,10 @@ pub async fn execute_site_config_mutation(
     let bulk = match serde_json::from_value::<BulkSettingsUpdatePayload>(payload) {
         Ok(value) => value,
         Err(_) => {
-            return status_message(StatusCode::BAD_REQUEST, "Body mutasi Site Config tidak valid")
+            return status_message(
+                StatusCode::BAD_REQUEST,
+                "Body mutasi Site Config tidak valid",
+            )
         }
     };
 
@@ -100,14 +102,11 @@ pub async fn execute_site_config_mutation(
         Err(_) => return internal_error(),
     };
 
-    let intent = match normalize_settings_intent(
-        bulk.expected_revision,
-        &bulk.changes,
-        &current_settings,
-    ) {
-        Ok(intent) => intent,
-        Err(error) => return policy_error_response(error),
-    };
+    let intent =
+        match normalize_settings_intent(bulk.expected_revision, &bulk.changes, &current_settings) {
+            Ok(intent) => intent,
+            Err(error) => return policy_error_response(error),
+        };
 
     // Frozen-reply replay: the same actor+key+digest returns the stored response, a different
     // digest for the same key is a permanent conflict.
@@ -153,7 +152,8 @@ pub async fn execute_site_config_mutation(
         return (StatusCode::CONFLICT, Json(conflict_body)).into_response();
     }
 
-    if intent.requires_step_up && require_trusted_step_up_group(&headers, SENSITIVE_GROUP).is_err() {
+    if intent.requires_step_up && require_trusted_step_up_group(&headers, SENSITIVE_GROUP).is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -183,10 +183,15 @@ pub async fn execute_site_config_mutation(
     };
 
     for (setting_key, value) in &intent.effective_changes {
-        if upsert_setting(&mut tx, setting_key, value, new_revision).await.is_err() {
+        if upsert_setting(&mut tx, setting_key, value, new_revision)
+            .await
+            .is_err()
+        {
             return internal_error();
         }
-        if let Err(_) = transition_setting_reference(&mut tx, setting_key, &current_settings, value).await {
+        if let Err(_) =
+            transition_setting_reference(&mut tx, setting_key, &current_settings, value).await
+        {
             return managed_reference_error_response();
         }
     }

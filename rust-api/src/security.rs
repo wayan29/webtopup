@@ -1,8 +1,8 @@
 use axum::{http::HeaderMap, response::IntoResponse, Json};
 use chrono::{DateTime, Utc};
-use uuid::Uuid;
 use serde::Serialize;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 use crate::services::correlation::{
     self, validate_trace_id, CorrelationResolution, CorrelationSource, GATEWAY_CORRELATION_HEADER,
@@ -38,7 +38,6 @@ pub struct AuthenticatedProxyUser {
     pub two_factor_enrollment_completed_at: Option<DateTime<Utc>>,
     pub two_factor_enabled: bool,
 }
-
 
 pub fn require_proxy_context(
     headers: &HeaderMap,
@@ -85,7 +84,8 @@ pub async fn require_sql_user(
             Json(serde_json::json!({"error":{"code":"AUTH_TOKEN_INVALID","message":"Unauthorized: Invalid token"}})),
         ).into_response())?;
     crate::sql_auth::admit_access(&state.pg_pool, token, &state.jwt_secret, chrono::Utc::now())
-        .await.map_err(IntoResponse::into_response)
+        .await
+        .map_err(IntoResponse::into_response)
 }
 
 pub async fn require_sql_permission(
@@ -95,8 +95,11 @@ pub async fn require_sql_permission(
 ) -> Result<crate::sql_auth::SqlAuthenticatedUser, axum::response::Response> {
     let user = require_sql_user(headers, state).await?;
     if user.role != "owner" && !user.permissions.iter().any(|granted| granted == permission) {
-        return Err((axum::http::StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"message":"Forbidden: Insufficient permissions"}))).into_response());
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"message":"Forbidden: Insufficient permissions"})),
+        )
+            .into_response());
     }
     Ok(user)
 }
@@ -165,15 +168,11 @@ pub async fn enforce_two_factor_enrollment(
     {
         match load_active_sql_proxy_user(request.headers(), &state).await {
             Ok((role, enabled, required_at))
-                if two_factor_enrollment_overdue(
-                    &role,
-                    enabled,
-                    required_at,
-                    Utc::now(),
-                ) && !is_two_factor_enrollment_allowed_route(
-                    request.method(),
-                    request.uri().path(),
-                ) =>
+                if two_factor_enrollment_overdue(&role, enabled, required_at, Utc::now())
+                    && !is_two_factor_enrollment_allowed_route(
+                        request.method(),
+                        request.uri().path(),
+                    ) =>
             {
                 return crate::sql_auth::AuthError::new(
                     axum::http::StatusCode::FORBIDDEN,
@@ -188,7 +187,6 @@ pub async fn enforce_two_factor_enrollment(
     }
     next.run(request).await
 }
-
 
 pub async fn require_member_user(
     headers: &HeaderMap,
@@ -296,8 +294,6 @@ fn has_resolved_permission(permissions: &[String], permission: &str) -> bool {
             .is_some_and(|manage| permissions.iter().any(|value| value == manage))
 }
 
-
-
 fn implied_manage_permission(permission: &str) -> Option<&'static str> {
     match permission {
         "viewUsers" => Some("manageUsers"),
@@ -321,22 +317,37 @@ mod auth_2fa_enrollment_tests {
     async fn credential_unlock_reaches_handler_without_ordinary_bearer_admission() {
         let state = test_app_state_with_proxy_secret("01234567890123456789012345678901");
         let app = axum::Router::new()
-            .route("/v2/auth/unlock", axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }).get(|| async { axum::http::StatusCode::NO_CONTENT }))
-            .route("/v2/auth/unlock/extra", axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }))
-            .layer(axum::middleware::from_fn_with_state(state, enforce_two_factor_enrollment));
+            .route(
+                "/v2/auth/unlock",
+                axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT })
+                    .get(|| async { axum::http::StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/v2/auth/unlock/extra",
+                axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                enforce_two_factor_enrollment,
+            ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
         let client = reqwest::Client::new();
         for (method, path, expected) in [
             (reqwest::Method::POST, "/v2/auth/unlock", 204),
             (reqwest::Method::GET, "/v2/auth/unlock", 401),
             (reqwest::Method::POST, "/v2/auth/unlock/extra", 401),
         ] {
-            let response = client.request(method, format!("http://{address}{path}"))
+            let response = client
+                .request(method, format!("http://{address}{path}"))
                 .header("x-api-v2-proxy-secret", "01234567890123456789012345678901")
                 .header("x-webtopup-user-id", "00000000-0000-4000-8000-000000000001")
-                .send().await.unwrap();
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status().as_u16(), expected, "{path}");
         }
         server.abort();
@@ -358,7 +369,10 @@ mod auth_2fa_enrollment_tests {
 
     #[test]
     fn auth_2fa_enrollment_assigns_exact_seven_day_utc_deadline() {
-        let assigned_at = chrono::Utc.timestamp_millis_opt(1_800_000_000_000).single().unwrap();
+        let assigned_at = chrono::Utc
+            .timestamp_millis_opt(1_800_000_000_000)
+            .single()
+            .unwrap();
         assert_eq!(
             staff_two_factor_deadline(assigned_at).timestamp_millis(),
             assigned_at.timestamp_millis() + 7 * 24 * 60 * 60 * 1_000
@@ -367,7 +381,10 @@ mod auth_2fa_enrollment_tests {
 
     #[test]
     fn auth_2fa_enrollment_grace_and_members_are_not_restricted() {
-        let now = chrono::Utc.timestamp_millis_opt(1_800_000_000_000).single().unwrap();
+        let now = chrono::Utc
+            .timestamp_millis_opt(1_800_000_000_000)
+            .single()
+            .unwrap();
         let future = now + chrono::Duration::milliseconds(1);
         assert!(!two_factor_enrollment_overdue(
             "admin",
@@ -468,7 +485,10 @@ mod auth_2fa_enrollment_tests {
 
     #[test]
     fn auth_2fa_enrollment_completed_or_enabled_is_not_overdue() {
-        let now = chrono::Utc.timestamp_millis_opt(1_800_000_000_000).single().unwrap();
+        let now = chrono::Utc
+            .timestamp_millis_opt(1_800_000_000_000)
+            .single()
+            .unwrap();
         let past = now - chrono::Duration::milliseconds(1);
         assert!(!two_factor_enrollment_overdue(
             "owner",
@@ -671,7 +691,8 @@ pub(crate) fn test_app_state_with_proxy_secret(secret: &str) -> std::sync::Arc<A
             "enc-test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         )
         .expect("valid deterministic test recovery encryption key"),
-        slider_mutation_readiness: crate::services::slider_readiness::SliderMutationReadiness::default(),
+        slider_mutation_readiness:
+            crate::services::slider_readiness::SliderMutationReadiness::default(),
     })
 }
 
@@ -769,5 +790,4 @@ mod proxy_correlation_security_tests {
         assert_eq!(resolved.source, CorrelationSource::OtelSpan);
         assert_eq!(resolved.trace_id.as_deref(), Some(VALID_TRACE));
     }
-
 }

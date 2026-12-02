@@ -79,7 +79,7 @@ pub(super) struct GuestTransactionsMeta {
     pub(super) total_pages: i64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub(super) struct GuestTransactionsSummary {
     pub(super) total: i64,
     #[serde(rename = "amountTotal")]
@@ -191,11 +191,23 @@ pub(super) struct GuestTransactionCheckItem {
     pub(super) unique_code: i64,
     #[serde(rename = "totalAmount")]
     pub(super) total_amount: i64,
-    #[serde(rename = "baseAmount", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "baseAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) base_amount: Option<i64>,
-    #[serde(rename = "discountVoucherCode", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "discountVoucherCode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) discount_voucher_code: Option<String>,
-    #[serde(rename = "discountAmount", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "discountAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) discount_amount: Option<i64>,
     #[serde(rename = "paymentMethod")]
     pub(super) payment_method: PaymentMethodCheckBrief,
@@ -225,7 +237,6 @@ pub(super) struct PaymentMethodCheckBrief {
     pub(super) account_name: Option<String>,
 }
 
-
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GuestCreatedTransaction {
@@ -250,11 +261,23 @@ pub(super) struct GuestPaymentInfo {
     pub(super) admin_fee: i64,
     pub(super) unique_code: i64,
     pub(super) total_amount: i64,
-    #[serde(rename = "baseAmount", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "baseAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) base_amount: Option<i64>,
-    #[serde(rename = "discountVoucherCode", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "discountVoucherCode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) discount_voucher_code: Option<String>,
-    #[serde(rename = "discountAmount", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "discountAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) discount_amount: Option<i64>,
     pub(super) expired_at: String,
 }
@@ -271,9 +294,17 @@ mod public_contract_tests {
 
     #[test]
     fn guest_lookup_requires_both_identity_fields_in_json() {
-        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(json!({"invoiceNumber":"INV1"})).is_err());
-        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(json!({"whatsapp":"628123456789"})).is_err());
-        let payload: CheckGuestTransactionPayload = serde_json::from_value(json!({"invoiceNumber":"INV1","whatsapp":"628123456789"})).unwrap();
+        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(
+            json!({"invoiceNumber":"INV1"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<CheckGuestTransactionPayload>(
+            json!({"whatsapp":"628123456789"})
+        )
+        .is_err());
+        let payload: CheckGuestTransactionPayload =
+            serde_json::from_value(json!({"invoiceNumber":"INV1","whatsapp":"628123456789"}))
+                .unwrap();
         assert_eq!(payload.invoice_number, "INV1");
         assert_eq!(payload.whatsapp, "628123456789");
     }
@@ -288,7 +319,19 @@ mod public_contract_tests {
             "createdAt":"creation", "sn":"customer-token"
         });
         let mut internal = public.clone();
-        for key in ["_id", "user", "email", "whatsapp", "vendorTrxId", "statusUpdateNote", "statusUpdatedBy", "statusUpdatedAt", "updatedAt", "__v", "snapshot"] {
+        for key in [
+            "_id",
+            "user",
+            "email",
+            "whatsapp",
+            "vendorTrxId",
+            "statusUpdateNote",
+            "statusUpdatedBy",
+            "statusUpdatedAt",
+            "updatedAt",
+            "__v",
+            "snapshot",
+        ] {
             internal[key] = json!("private");
         }
         internal["product"]["vendorName"] = json!("provider");
@@ -303,6 +346,9 @@ mod public_contract_tests {
         let payment = json!({"bankName":"Bank","accountNumber":"123","accountName":"Shop","amount":10000,"adminFee":100,"uniqueCode":123,"totalAmount":10223,"expiredAt":"expiry"});
         let old_response = json!({"message":"created","transaction":{"invoiceNumber":"INV1","_id":"internal-id","user":"member-id","email":"private@example.com","vendorTrxId":"provider-id","snapshot":{"vendorSku":"secret"}},"paymentInfo":payment});
         let dto: GuestCreateResponse = serde_json::from_value(old_response).unwrap();
-        assert_eq!(serde_json::to_value(dto).unwrap(), json!({"message":"created","transaction":{"invoiceNumber":"INV1"},"paymentInfo":payment}));
+        assert_eq!(
+            serde_json::to_value(dto).unwrap(),
+            json!({"message":"created","transaction":{"invoiceNumber":"INV1"},"paymentInfo":payment})
+        );
     }
 }

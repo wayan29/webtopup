@@ -38,7 +38,9 @@ pub fn matches_site_settings_etag(raw: Option<&HeaderValue>, revision: i64) -> b
         return false;
     };
     let expected = site_settings_etag(revision);
-    raw.split(',').map(str::trim).any(|candidate| candidate == expected)
+    raw.split(',')
+        .map(str::trim)
+        .any(|candidate| candidate == expected)
 }
 
 /// Load the settings revision and stored rows from one statement snapshot.

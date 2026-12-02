@@ -33,7 +33,9 @@ pub async fn admin_all(
     builder.push(" WHERE true");
     let status = query.status.as_deref().map(str::trim).unwrap_or_default();
     if !status.is_empty() && status != "all" {
-        builder.push(" AND p.status=").push_bind(status == "true" || status == "active");
+        builder
+            .push(" AND p.status=")
+            .push_bind(status == "true" || status == "active");
     }
     if let Some(category) = trimmed(&query.category) {
         builder.push(" AND p.category=").push_bind(category);
@@ -55,9 +57,13 @@ pub async fn admin_all(
     }
     if let Some(search) = trimmed(&query.search) {
         let pattern = like_pattern(&search);
-        builder.push(" AND (p.name ILIKE ").push_bind(pattern.clone());
+        builder
+            .push(" AND (p.name ILIKE ")
+            .push_bind(pattern.clone());
         builder.push(" OR p.code ILIKE ").push_bind(pattern.clone());
-        builder.push(" OR p.brand ILIKE ").push_bind(pattern.clone());
+        builder
+            .push(" OR p.brand ILIKE ")
+            .push_bind(pattern.clone());
         builder.push(" OR p.vendor_sku ILIKE ").push_bind(pattern);
         builder.push(")");
     }
@@ -117,9 +123,7 @@ async fn public_products(
     let resolved_operator = match parse_uuid(query.operator_id.as_deref()) {
         Some(id) => resolve_operator_by_id(conn, id).await,
         None => match trimmed(&query.brand) {
-            Some(brand) => {
-                resolve_operator_by_name(conn, &brand, resolved_category.as_ref()).await
-            }
+            Some(brand) => resolve_operator_by_name(conn, &brand, resolved_category.as_ref()).await,
             None => None,
         },
     };
@@ -148,13 +152,19 @@ async fn public_products(
     let mut builder = QueryBuilder::<Postgres>::new(PRODUCT_SELECT);
     builder.push(" WHERE true");
     match query.status.as_deref() {
-        None => { builder.push(" AND p.status"); }
+        None => {
+            builder.push(" AND p.status");
+        }
         Some("all") => {}
-        Some(value) => { builder.push(" AND p.status=").push_bind(value == "true"); }
+        Some(value) => {
+            builder.push(" AND p.status=").push_bind(value == "true");
+        }
     }
     if let Some(search) = trimmed(&query.search) {
         let pattern = like_pattern(&search);
-        builder.push(" AND (p.name ILIKE ").push_bind(pattern.clone());
+        builder
+            .push(" AND (p.name ILIKE ")
+            .push_bind(pattern.clone());
         builder.push(" OR p.code ILIKE ").push_bind(pattern.clone());
         builder.push(" OR p.brand ILIKE ").push_bind(pattern);
         builder.push(")");
@@ -167,8 +177,7 @@ async fn public_products(
             builder
                 .push(" AND (p.product_type_id=")
                 .push_bind(product_type.id);
-            builder
-                .push(")");
+            builder.push(")");
             builder.push(" OR (p.product_type_id IS NULL AND lower(p.brand)=lower(");
             builder.push_bind(operator.name.clone());
             builder.push(")");
@@ -202,11 +211,7 @@ async fn public_products(
                     .or_else(|| trimmed(&query.category));
                 if category_id.is_some() || category_name.is_some() {
                     builder.push(" AND (");
-                    push_legacy_category_clause(
-                        &mut builder,
-                        category_id,
-                        category_name.clone(),
-                    );
+                    push_legacy_category_clause(&mut builder, category_id, category_name.clone());
                     builder.push(")");
                 }
             }
@@ -234,7 +239,10 @@ fn push_legacy_category_clause(
         }
     }
     if let Some(name) = category_name {
-        builder.push("lower(p.category)=lower(").push_bind(name).push(")");
+        builder
+            .push("lower(p.category)=lower(")
+            .push_bind(name)
+            .push(")");
     }
     builder.push(")");
 }
@@ -255,5 +263,8 @@ pub(super) fn parse_uuid(value: Option<&str>) -> Option<Uuid> {
 }
 
 fn unavailable() -> Response {
-    status_message(StatusCode::SERVICE_UNAVAILABLE, "Layanan database belum tersedia")
+    status_message(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Layanan database belum tersedia",
+    )
 }

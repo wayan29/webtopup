@@ -78,7 +78,10 @@ pub(super) struct ManualTransactionItem {
     pub(crate) product: ProductBrief,
     #[serde(rename = "statusUpdatedBy")]
     pub(crate) status_updated_by: UserBrief,
-    #[serde(rename = "discountVoucherCode", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "discountVoucherCode",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) discount_voucher_code: Option<String>,
     #[serde(rename = "discountAmount", skip_serializing_if = "Option::is_none")]
     pub(crate) discount_amount: Option<i64>,
@@ -186,7 +189,6 @@ pub(crate) struct RecheckProduct {
     pub(crate) vendor_name: String,
     pub(crate) vendor_sku: String,
 }
-
 
 pub(super) struct StatusPayload {
     pub(super) status: String,

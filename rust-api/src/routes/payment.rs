@@ -1,8 +1,8 @@
 mod categories;
 mod methods;
 mod responses;
-mod utils;
 mod types;
+mod utils;
 mod validation;
 
 pub use categories::*;

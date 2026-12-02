@@ -1,7 +1,5 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-
-
 pub(super) fn is_valid_time_string(value: &str) -> bool {
     let Some((hours, minutes)) = value.split_once(':') else {
         return false;
@@ -30,7 +28,9 @@ pub(super) fn visibility_issues(
         issues.push("Metode pembayaran sedang nonaktif".to_string());
     }
     if !is_operational {
-        issues.push(format!("Di luar jam operasional {operational_start}-{operational_end}"));
+        issues.push(format!(
+            "Di luar jam operasional {operational_start}-{operational_end}"
+        ));
     }
     issues
 }
@@ -69,7 +69,6 @@ fn current_utc_minutes() -> u64 {
         .unwrap_or(0);
     (seconds % 86_400) / 60
 }
-
 
 pub(super) fn slugify(value: &str) -> String {
     let mut slug = String::new();

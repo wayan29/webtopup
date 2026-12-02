@@ -11,9 +11,9 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use crate::routes::content::MAX_SLIDER_JSON_BYTES;
 use crate::security::resolve_request_trace_layer_correlation;
 use crate::state::AppState;
-use crate::routes::content::MAX_SLIDER_JSON_BYTES;
 
 pub mod articles;
 pub mod audit_logs;
@@ -60,19 +60,40 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/v2/auth/staff/login",
             axum::routing::post(crate::sql_auth::staff_login),
         )
-        .route("/v2/auth/register", axum::routing::post(crate::sql_auth::register))
-        .route("/v2/auth/refresh", axum::routing::post(crate::sql_auth::refresh))
-        .route("/v2/auth/unlock", axum::routing::post(crate::sql_auth::unlock))
-        .route("/v2/auth/step-up", axum::routing::post(crate::sql_auth::step_up))
-        .route("/v2/auth/logout", axum::routing::post(crate::sql_auth::logout))
-        .route("/v2/internal/auth/admit", post(crate::sql_auth::internal_admit))
+        .route(
+            "/v2/auth/register",
+            axum::routing::post(crate::sql_auth::register),
+        )
+        .route(
+            "/v2/auth/refresh",
+            axum::routing::post(crate::sql_auth::refresh),
+        )
+        .route(
+            "/v2/auth/unlock",
+            axum::routing::post(crate::sql_auth::unlock),
+        )
+        .route(
+            "/v2/auth/step-up",
+            axum::routing::post(crate::sql_auth::step_up),
+        )
+        .route(
+            "/v2/auth/logout",
+            axum::routing::post(crate::sql_auth::logout),
+        )
+        .route(
+            "/v2/internal/auth/admit",
+            post(crate::sql_auth::internal_admit),
+        )
         .route("/v2/internal/audit", post(audit_logs::sql_record_audit))
         .route(
             "/v2/auth/device-selection",
             axum::routing::post(crate::sql_auth::device_selection),
         )
         .route("/v2/auth/me", get(crate::sql_auth::me))
-        .route("/v2/auth/2fa/status", get(crate::sql_auth::two_factor_status))
+        .route(
+            "/v2/auth/2fa/status",
+            get(crate::sql_auth::two_factor_status),
+        )
         .route(
             "/v2/auth/2fa/login-verify",
             axum::routing::post(crate::sql_auth::verify_two_factor_login),
@@ -90,14 +111,23 @@ pub fn app(state: Arc<AppState>) -> Router {
             axum::routing::post(crate::sql_auth::two_factor_disable),
         )
         .route("/v2/auth/activity", post(crate::sql_auth::activity))
-        .route("/v2/auth/activity-status", get(crate::sql_auth::activity_status))
+        .route(
+            "/v2/auth/activity-status",
+            get(crate::sql_auth::activity_status),
+        )
         .route("/v2/auth/sessions", get(crate::sql_auth::list_sessions))
         .route(
             "/v2/auth/sessions/revoke-current",
             post(crate::sql_auth::revoke_current),
         )
-        .route("/v2/auth/sessions/revoke-device", post(crate::sql_auth::revoke_device))
-        .route("/v2/auth/sessions/revoke-all", post(crate::sql_auth::revoke_all))
+        .route(
+            "/v2/auth/sessions/revoke-device",
+            post(crate::sql_auth::revoke_device),
+        )
+        .route(
+            "/v2/auth/sessions/revoke-all",
+            post(crate::sql_auth::revoke_all),
+        )
         .route(
             "/v2/auth/sessions/revoke",
             axum::routing::post(crate::sql_auth::revoke_all),
@@ -225,10 +255,22 @@ pub fn app(state: Arc<AppState>) -> Router {
             get(vouchers::admin_list).post(vouchers::create),
         )
         .route("/v2/vouchers/export", get(vouchers::admin_export))
-        .route("/v2/vouchers/giveaways", get(vouchers::giveaway_list).post(vouchers::giveaway_execute))
-        .route("/v2/vouchers/giveaways/preview", post(vouchers::giveaway_preview))
-        .route("/v2/vouchers/giveaways/{id}", get(vouchers::giveaway_detail))
-        .route("/v2/vouchers/discount/validate", post(vouchers::validate_discount))
+        .route(
+            "/v2/vouchers/giveaways",
+            get(vouchers::giveaway_list).post(vouchers::giveaway_execute),
+        )
+        .route(
+            "/v2/vouchers/giveaways/preview",
+            post(vouchers::giveaway_preview),
+        )
+        .route(
+            "/v2/vouchers/giveaways/{id}",
+            get(vouchers::giveaway_detail),
+        )
+        .route(
+            "/v2/vouchers/discount/validate",
+            post(vouchers::validate_discount),
+        )
         .route("/v2/vouchers/redeem", post(vouchers::redeem))
         .route("/v2/vouchers/{id}", delete(vouchers::archive))
         .route(
@@ -351,7 +393,10 @@ pub fn app(state: Arc<AppState>) -> Router {
                 .delete(content::slider_delete)
                 .layer(DefaultBodyLimit::max(MAX_SLIDER_JSON_BYTES)),
         )
-        .route("/v2/sliders/admin/archived", get(content::sliders_admin_archived))
+        .route(
+            "/v2/sliders/admin/archived",
+            get(content::sliders_admin_archived),
+        )
         .route("/v2/sliders/admin/all", get(content::sliders_admin_all))
         .route(
             "/v2/digiflazz-seller/orders/process-callback-retries/scheduler/config",
@@ -361,9 +406,18 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/v2/digiflazz-seller/orders/process-callback-retries/scheduler",
             post(digiflazz_seller::process_due_callback_retries_scheduler),
         )
-        .route("/v2/seller-callbacks/{channel}/{ref_id}/claim", post(digiflazz_seller::claim_seller_callback))
-        .route("/v2/seller-callbacks/{channel}/{ref_id}/fail", post(digiflazz_seller::fail_seller_callback))
-        .route("/v2/seller-callbacks/process-due", post(digiflazz_seller::process_sql_seller_callbacks))
+        .route(
+            "/v2/seller-callbacks/{channel}/{ref_id}/claim",
+            post(digiflazz_seller::claim_seller_callback),
+        )
+        .route(
+            "/v2/seller-callbacks/{channel}/{ref_id}/fail",
+            post(digiflazz_seller::fail_seller_callback),
+        )
+        .route(
+            "/v2/seller-callbacks/process-due",
+            post(digiflazz_seller::process_sql_seller_callbacks),
+        )
         .route("/v2/sliders", get(content::sliders_public))
         .route("/v2/flash-sales/active", get(content::flash_sales_active))
         .route(
@@ -718,10 +772,7 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/v2/settings/admin/update",
             axum::routing::put(settings::admin_update),
         )
-        .route(
-            "/v2/settings/admin/{key}",
-            get(settings::admin_detail),
-        )
+        .route("/v2/settings/admin/{key}", get(settings::admin_detail))
         .route(
             "/v2/margins",
             get(margins::get_margins).put(margins::update_margins),

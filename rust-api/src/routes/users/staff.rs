@@ -55,7 +55,12 @@ pub async fn staff_me_profile(
 ) -> axum::response::Response {
     let staff = match crate::sql_auth::current(&headers, &state).await {
         Ok(user) if STAFF_ROLES.contains(&user.role.as_str()) => user,
-        Ok(_) => return status_message(axum::http::StatusCode::FORBIDDEN, "Forbidden: No access to admin panel"),
+        Ok(_) => {
+            return status_message(
+                axum::http::StatusCode::FORBIDDEN,
+                "Forbidden: No access to admin panel",
+            )
+        }
         Err(error) => return error.into_response(),
     };
     Json(serde_json::json!({ "profile": staff_profile_json(&staff) })).into_response()
@@ -68,10 +73,18 @@ pub async fn update_staff_me_profile(
 ) -> axum::response::Response {
     let staff = match crate::sql_auth::current(&headers, &state).await {
         Ok(user) if STAFF_ROLES.contains(&user.role.as_str()) => user,
-        Ok(_) => return status_message(axum::http::StatusCode::FORBIDDEN, "Forbidden: No access to admin panel"),
+        Ok(_) => {
+            return status_message(
+                axum::http::StatusCode::FORBIDDEN,
+                "Forbidden: No access to admin panel",
+            )
+        }
         Err(error) => return error.into_response(),
     };
-    let (name,email) = match validate_staff_profile(&payload.name.unwrap_or_default(), &payload.email.unwrap_or_default()) {
+    let (name, email) = match validate_staff_profile(
+        &payload.name.unwrap_or_default(),
+        &payload.email.unwrap_or_default(),
+    ) {
         Ok(values) => values,
         Err(error) => return credential_error_response(error),
     };
@@ -80,12 +93,19 @@ pub async fn update_staff_me_profile(
     let updated = match updated {
         Ok(Some(user)) => user,
         Ok(None) => return not_found("Akun staff tidak ditemukan"),
-        Err(error) if error.as_database_error().and_then(|db| db.code()).as_deref()==Some("23505") => return bad_request("Email sudah digunakan akun lain"),
+        Err(error)
+            if error
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref()
+                == Some("23505") =>
+        {
+            return bad_request("Email sudah digunakan akun lain")
+        }
         Err(_) => return internal_error(),
     };
     Json(serde_json::json!({"message":"Profil berhasil diperbarui","profile":staff_profile_json(&updated)})).into_response()
 }
-
 
 pub async fn change_staff_me_password(
     headers: axum::http::HeaderMap,
@@ -94,22 +114,45 @@ pub async fn change_staff_me_password(
 ) -> axum::response::Response {
     let staff = match crate::sql_auth::current(&headers, &state).await {
         Ok(user) if STAFF_ROLES.contains(&user.role.as_str()) => user,
-        Ok(_) => return status_message(axum::http::StatusCode::FORBIDDEN, "Forbidden: No access to admin panel"),
+        Ok(_) => {
+            return status_message(
+                axum::http::StatusCode::FORBIDDEN,
+                "Forbidden: No access to admin panel",
+            )
+        }
         Err(error) => return error.into_response(),
     };
     let current_password = payload.current_password.unwrap_or_default();
     let new_password = payload.new_password.unwrap_or_default();
     let confirm_password = payload.confirm_password.unwrap_or_default();
-    if let Err(error) = validate_staff_password(&current_password,&new_password,&confirm_password) { return credential_error_response(error); }
-    if !staff.active { return status_message(axum::http::StatusCode::FORBIDDEN,"Akun tidak aktif"); }
-    if staff.password_hash.is_empty() { return bad_request("Akun ini belum memiliki password lokal"); }
-    if !crate::sql_auth::verify_password(current_password,staff.password_hash).await { return bad_request("Password saat ini tidak sesuai"); }
-    let hashed = match crate::sql_auth::hash_password(new_password).await { Ok(value)=>value,Err(error)=>return error.into_response() };
-    let mut tx=match state.pg_pool.begin().await {Ok(tx)=>tx,Err(_)=>return internal_error()};
+    if let Err(error) = validate_staff_password(&current_password, &new_password, &confirm_password)
+    {
+        return credential_error_response(error);
+    }
+    if !staff.active {
+        return status_message(axum::http::StatusCode::FORBIDDEN, "Akun tidak aktif");
+    }
+    if staff.password_hash.is_empty() {
+        return bad_request("Akun ini belum memiliki password lokal");
+    }
+    if !crate::sql_auth::verify_password(current_password, staff.password_hash).await {
+        return bad_request("Password saat ini tidak sesuai");
+    }
+    let hashed = match crate::sql_auth::hash_password(new_password).await {
+        Ok(value) => value,
+        Err(error) => return error.into_response(),
+    };
+    let mut tx = match state.pg_pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return internal_error(),
+    };
     if sqlx::query("UPDATE users SET password_hash=$1,updated_at=now(),session_version=session_version+1,security_generation=security_generation+1 WHERE id=$2 AND role IN ('owner','admin','cs')")
         .bind(hashed).bind(staff.id).execute(&mut *tx).await.is_err() { return internal_error(); }
     if sqlx::query("UPDATE auth_sessions SET state='revoked',owns_slot=false WHERE user_id=$1 AND state IN ('active','locked')")
         .bind(staff.id).execute(&mut *tx).await.is_err() { return internal_error(); }
-    if tx.commit().await.is_err() { return internal_error(); }
-    Json(serde_json::json!({"message":"Password berhasil diubah. Semua sesi telah dicabut."})).into_response()
+    if tx.commit().await.is_err() {
+        return internal_error();
+    }
+    Json(serde_json::json!({"message":"Password berhasil diubah. Semua sesi telah dicabut."}))
+        .into_response()
 }

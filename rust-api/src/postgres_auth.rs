@@ -72,7 +72,9 @@ pub struct LoginSession {
 
 impl AuthStore {
     pub async fn connect(database_url: &str) -> Result<Self, String> {
-        if !(database_url.contains("/webtopup_pg_dev") || database_url.contains("/webtopup_ci_candidate")) {
+        if !(database_url.contains("/webtopup_pg_dev")
+            || database_url.contains("/webtopup_ci_candidate"))
+        {
             return Err("database is not allowed".to_string());
         }
         let pool = PgPoolOptions::new()
@@ -134,7 +136,11 @@ impl AuthStore {
         } else {
             MEMBER_SLOT_LIMIT
         };
-        let mut tx = self.pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
             .bind(user.id)
             .execute(&mut *tx)
@@ -165,7 +171,12 @@ impl AuthStore {
         .await
         .map_err(|_| AuthError::Unavailable)?;
         tx.commit().await.map_err(|_| AuthError::Unavailable)?;
-        Ok(LoginSession { user_id: user.id, session_id, role: user.role, refresh_digest })
+        Ok(LoginSession {
+            user_id: user.id,
+            session_id,
+            role: user.role,
+            refresh_digest,
+        })
     }
 
     pub async fn revoke_all(&self, user_id: Uuid) -> Result<(), AuthError> {
@@ -183,7 +194,11 @@ impl AuthStore {
     }
 
     pub async fn rotate(&self, session_id: Uuid, predecessor: &[u8]) -> Result<i32, AuthError> {
-        let mut tx = self.pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
         let current: Option<(i32, Vec<u8>)> = sqlx::query_as(
             "SELECT generation, refresh_digest FROM auth_sessions WHERE id = $1 AND state = 'active' FOR UPDATE",
         )
@@ -191,8 +206,12 @@ impl AuthStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| AuthError::Unavailable)?;
-        let Some((generation, digest)) = current else { return Err(AuthError::Conflict); };
-        if digest.as_slice() != predecessor { return Err(AuthError::InvalidCredentials); }
+        let Some((generation, digest)) = current else {
+            return Err(AuthError::Conflict);
+        };
+        if digest.as_slice() != predecessor {
+            return Err(AuthError::InvalidCredentials);
+        }
         let next = generation.checked_add(1).ok_or(AuthError::Conflict)?;
         let mut successor = predecessor.to_vec();
         successor.push(next as u8);
@@ -203,12 +222,20 @@ impl AuthStore {
     }
 
     pub async fn change_role(&self, user_id: Uuid, role: &str) -> Result<i32, AuthError> {
-        if !matches!(role, "owner" | "admin" | "cs" | "member") { return Err(AuthError::Conflict); }
-        let mut tx = self.pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+        if !matches!(role, "owner" | "admin" | "cs" | "member") {
+            return Err(AuthError::Conflict);
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
         let generation: Option<i32> = sqlx::query_scalar(
             "UPDATE users SET role = $2, session_version = session_version + 1, security_generation = security_generation + 1, role_updated_at = now(), updated_at = now() WHERE id = $1 RETURNING security_generation",
         ).bind(user_id).bind(role).fetch_optional(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
-        let Some(generation) = generation else { return Err(AuthError::Conflict); };
+        let Some(generation) = generation else {
+            return Err(AuthError::Conflict);
+        };
         sqlx::query("UPDATE auth_sessions SET state = 'revoked' WHERE user_id = $1 AND state = 'active' AND security_generation < $2")
             .bind(user_id).bind(generation).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
         tx.commit().await.map_err(|_| AuthError::Unavailable)?;
@@ -223,25 +250,53 @@ impl AuthStore {
     }
 
     pub async fn enroll_two_factor(&self, user_id: Uuid, secret: &[u8]) -> Result<(), AuthError> {
-        if secret.len() < 16 { return Err(AuthError::Conflict); }
+        if secret.len() < 16 {
+            return Err(AuthError::Conflict);
+        }
         let changed = sqlx::query("UPDATE users SET two_factor_secret = $2, two_factor_enabled = FALSE, updated_at = now() WHERE id = $1 AND two_factor_enabled = FALSE")
             .bind(user_id).bind(secret).execute(&self.pool).await.map_err(|_| AuthError::Unavailable)?;
-        if changed.rows_affected() != 1 { return Err(AuthError::Conflict); }
+        if changed.rows_affected() != 1 {
+            return Err(AuthError::Conflict);
+        }
         Ok(())
     }
 
     pub async fn confirm_two_factor(&self, user_id: Uuid, code: &str) -> Result<(), AuthError> {
-        if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) { return Err(AuthError::InvalidCredentials); }
-        let mut tx = self.pool.begin().await.map_err(|_| AuthError::Unavailable)?;
-        let secret: Option<Vec<u8>> = sqlx::query_scalar("SELECT two_factor_secret FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AuthError::Unavailable)?.flatten();
-        let Some(secret) = secret.filter(|value| !value.is_empty()) else { return Err(AuthError::Conflict); };
-        let counter = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| AuthError::Unavailable)?.as_secs() / 30) as i64;
-        if totp(&secret, counter) != code { return Err(AuthError::InvalidCredentials); }
+        if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        let secret: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT two_factor_secret FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| AuthError::Unavailable)?
+                .flatten();
+        let Some(secret) = secret.filter(|value| !value.is_empty()) else {
+            return Err(AuthError::Conflict);
+        };
+        let counter = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| AuthError::Unavailable)?
+            .as_secs()
+            / 30) as i64;
+        if totp(&secret, counter) != code {
+            return Err(AuthError::InvalidCredentials);
+        }
         sqlx::query("UPDATE users SET two_factor_enabled = TRUE, two_factor_last_counter = $2, security_generation = security_generation + 1, updated_at = now() WHERE id = $1")
             .bind(user_id).bind(counter).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
-        sqlx::query("UPDATE auth_sessions SET state = 'revoked' WHERE user_id = $1 AND state = 'active'")
-            .bind(user_id).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+        sqlx::query(
+            "UPDATE auth_sessions SET state = 'revoked' WHERE user_id = $1 AND state = 'active'",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
         tx.commit().await.map_err(|_| AuthError::Unavailable)?;
         Ok(())
     }
@@ -254,6 +309,9 @@ fn totp(secret: &[u8], counter: i64) -> String {
     mac.update(&(counter.max(0) as u64).to_be_bytes());
     let result = mac.finalize().into_bytes();
     let offset = (result[19] & 0x0f) as usize;
-    let binary = (((result[offset] & 0x7f) as u32) << 24) | ((result[offset + 1] as u32) << 16) | ((result[offset + 2] as u32) << 8) | result[offset + 3] as u32;
+    let binary = (((result[offset] & 0x7f) as u32) << 24)
+        | ((result[offset + 1] as u32) << 16)
+        | ((result[offset + 2] as u32) << 8)
+        | result[offset + 3] as u32;
     format!("{:06}", binary % 1_000_000)
 }

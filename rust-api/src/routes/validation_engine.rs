@@ -26,15 +26,38 @@ pub(in crate::routes) struct PaidValidationResult {
     pub(in crate::routes) sn: Option<String>,
 }
 
-pub(in crate::routes) fn product_validation_config_json(product: &serde_json::Value) -> Option<PaidValidationConfig> {
-    let validation=product.get("validation")?;
-    if !validation.get("enabled")?.as_bool()? { return None; }
-    let validation_type=validation.get("type")?.as_str()?.to_owned();
-    if !matches!(validation_type.as_str(),"nickname"|"operator") { return None; }
-    let game=validation.get("game").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
-    if (validation_type=="nickname"&&!matches!(game.as_str(),"freefire"|"mobilelegends"))||(validation_type=="operator"&&!game.is_empty()){return None}
-    let result_label=validation.get("resultLabel").and_then(serde_json::Value::as_str).filter(|s|!s.is_empty()).unwrap_or("Hasil").to_owned();
-    Some(PaidValidationConfig{validation_type,game,result_label})
+pub(in crate::routes) fn product_validation_config_json(
+    product: &serde_json::Value,
+) -> Option<PaidValidationConfig> {
+    let validation = product.get("validation")?;
+    if !validation.get("enabled")?.as_bool()? {
+        return None;
+    }
+    let validation_type = validation.get("type")?.as_str()?.to_owned();
+    if !matches!(validation_type.as_str(), "nickname" | "operator") {
+        return None;
+    }
+    let game = validation
+        .get("game")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if (validation_type == "nickname" && !matches!(game.as_str(), "freefire" | "mobilelegends"))
+        || (validation_type == "operator" && !game.is_empty())
+    {
+        return None;
+    }
+    let result_label = validation
+        .get("resultLabel")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Hasil")
+        .to_owned();
+    Some(PaidValidationConfig {
+        validation_type,
+        game,
+        result_label,
+    })
 }
 
 pub(in crate::routes) async fn run_paid_validation(

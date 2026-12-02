@@ -1,13 +1,13 @@
 //! SQL store primitives shared by the settings domain: consistent revisioned snapshots,
 //! transactional mutation locks, frozen idempotent replies, and atomic audit rows.
 
-use serde_json::{Map, Value};
-use sqlx::{PgPool, Postgres, Row, Transaction};
-use uuid::Uuid;
 use super::defaults::default_site_settings;
 use crate::services::correlation::{
     self, validate_trace_id, CorrelationResolution, CorrelationSource, GATEWAY_CORRELATION_HEADER,
 };
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use uuid::Uuid;
 
 /// Revision domains stored in `content_revisions`.
 pub const SETTINGS_DOMAIN: &str = "settings";
@@ -19,7 +19,10 @@ const DOMAIN_SNAPSHOT_QUERY: &str =
     "SELECT (SELECT revision FROM content_revisions WHERE domain = $1) AS revision, \
      COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) AS settings FROM site_settings";
 
-pub async fn load_settings(pool: &PgPool, selected: &[&str]) -> Result<Map<String, Value>, sqlx::Error> {
+pub async fn load_settings(
+    pool: &PgPool,
+    selected: &[&str],
+) -> Result<Map<String, Value>, sqlx::Error> {
     let (_, settings) = load_domain_snapshot(pool, SETTINGS_DOMAIN).await?;
     Ok(retain_selected(settings, selected))
 }
@@ -74,18 +77,26 @@ fn retain_selected(mut settings: Map<String, Value>, selected: &[&str]) -> Map<S
 }
 
 /// Serialize mutations inside one domain: the row lock also pins the revision the caller reads.
-pub async fn lock_revision(tx: &mut Transaction<'_, Postgres>, domain: &str) -> Result<i64, sqlx::Error> {
+pub async fn lock_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    domain: &str,
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT revision FROM content_revisions WHERE domain=$1 FOR UPDATE")
         .bind(domain)
         .fetch_one(&mut **tx)
         .await
 }
 
-pub async fn bump_revision(tx: &mut Transaction<'_, Postgres>, domain: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("UPDATE content_revisions SET revision = revision + 1 WHERE domain=$1 RETURNING revision")
-        .bind(domain)
-        .fetch_one(&mut **tx)
-        .await
+pub async fn bump_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    domain: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE content_revisions SET revision = revision + 1 WHERE domain=$1 RETURNING revision",
+    )
+    .bind(domain)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 pub async fn upsert_setting(
@@ -232,7 +243,11 @@ pub fn mutation_key(headers: &axum::http::HeaderMap) -> Option<String> {
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|v| v.len() >= 8 && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)))
+        .filter(|v| {
+            v.len() >= 8
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        })
         .map(str::to_owned)
 }
-

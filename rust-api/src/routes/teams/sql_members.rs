@@ -1,17 +1,30 @@
 use std::{collections::HashMap, sync::Arc};
 
-use axum::{extract::{Path, Query, State}, response::{IntoResponse, Response}, Json};
+use axum::{
+    extract::{Path, Query, State},
+    response::{IntoResponse, Response},
+    Json,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    routes::{auth::require_trusted_step_up_group, teams::{
-        types::{TeamListResponse, TeamMemberItem, TeamMemberPayload, TeamMemberResponse, TeamSummary},
-        validation::{build_permissions, clamp_permissions_to_actor, ensure_assignable_role, ensure_manage_scope, is_valid_email, normalize_email, normalize_name},
-        TEAM_PERMISSIONS,
-    }},
+    routes::{
+        auth::require_trusted_step_up_group,
+        teams::{
+            types::{
+                TeamListResponse, TeamMemberItem, TeamMemberPayload, TeamMemberResponse,
+                TeamSummary,
+            },
+            validation::{
+                build_permissions, clamp_permissions_to_actor, ensure_assignable_role,
+                ensure_manage_scope, is_valid_email, normalize_email, normalize_name,
+            },
+            TEAM_PERMISSIONS,
+        },
+    },
     security::{require_proxy_context, require_sql_permission},
     sql_auth::SqlAuthenticatedUser,
     state::AppState,
@@ -42,7 +55,10 @@ fn error_response(status: axum::http::StatusCode, message: &'static str) -> Resp
 }
 
 fn db_unavailable() -> Response {
-    error_response(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Database unavailable")
+    error_response(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "Database unavailable",
+    )
 }
 
 fn canonical_user_id(value: &str) -> Option<Uuid> {
@@ -61,7 +77,10 @@ async fn authorize(
     if proxy.user_id.as_deref() != Some(actor.id.to_string().as_str())
         || proxy.session_id.as_deref() != Some(actor.session_id.to_string().as_str())
     {
-        return Err(error_response(axum::http::StatusCode::UNAUTHORIZED, "Unauthorized"));
+        return Err(error_response(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+        ));
     }
     if let Some(group) = step_up {
         require_trusted_step_up_group(headers, group)?;
@@ -84,7 +103,10 @@ async fn lock_actor(
         Err(_) => return Err(db_unavailable()),
     };
     let Some((role, active, permissions, user_version, user_generation)) = row else {
-        return Err(error_response(axum::http::StatusCode::UNAUTHORIZED, "Unauthorized"));
+        return Err(error_response(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+        ));
     };
     let session: Option<(String, String, i32, i64, DateTime<Utc>, Option<DateTime<Utc>>)> =
         match sqlx::query_as(
@@ -98,20 +120,45 @@ async fn lock_actor(
             Ok(row) => row,
             Err(_) => return Err(db_unavailable()),
         };
-    let Some((state, session_role, session_version, session_generation, absolute_expires_at, idle_expires_at)) = session else {
-        return Err(error_response(axum::http::StatusCode::UNAUTHORIZED, "Unauthorized"));
+    let Some((
+        state,
+        session_role,
+        session_version,
+        session_generation,
+        absolute_expires_at,
+        idle_expires_at,
+    )) = session
+    else {
+        return Err(error_response(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+        ));
     };
     let now = Utc::now();
-    if !active || state != "active" || session_role != role
-        || session_version != user_version || session_generation != user_generation
-        || absolute_expires_at <= now || idle_expires_at.is_some_and(|deadline| deadline <= now)
+    if !active
+        || state != "active"
+        || session_role != role
+        || session_version != user_version
+        || session_generation != user_generation
+        || absolute_expires_at <= now
+        || idle_expires_at.is_some_and(|deadline| deadline <= now)
     {
-        return Err(error_response(axum::http::StatusCode::UNAUTHORIZED, "Unauthorized"));
+        return Err(error_response(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+        ));
     }
     if role != "owner" && !permissions.iter().any(|value| value == "manageTeam") {
-        return Err(error_response(axum::http::StatusCode::FORBIDDEN, "Forbidden: Insufficient permissions"));
+        return Err(error_response(
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden: Insufficient permissions",
+        ));
     }
-    Ok(TeamActor { id: actor.id, role, permissions })
+    Ok(TeamActor {
+        id: actor.id,
+        role,
+        permissions,
+    })
 }
 
 fn permissions_document(values: &[String]) -> Value {
@@ -141,7 +188,10 @@ fn permissions_array(permissions: &Value) -> Vec<String> {
 fn permissions_json(values: &[String]) -> Value {
     let mut permissions = Map::new();
     for permission in TEAM_PERMISSIONS {
-        permissions.insert(permission.to_string(), Value::Bool(values.iter().any(|value| value == permission)));
+        permissions.insert(
+            permission.to_string(),
+            Value::Bool(values.iter().any(|value| value == permission)),
+        );
     }
     Value::Object(permissions)
 }
@@ -198,7 +248,10 @@ pub async fn admin_list(
     if let Err(response) = authorize(&headers, &state, "viewTeam", None).await {
         return response;
     }
-    let search = query.get("search").map(|value| value.trim().to_lowercase()).unwrap_or_default();
+    let search = query
+        .get("search")
+        .map(|value| value.trim().to_lowercase())
+        .unwrap_or_default();
     let rows = match sqlx::query_as::<_, TeamMemberRow>(
         "SELECT id,name,email,role,active,two_factor_enabled,permissions,created_at,updated_at FROM users WHERE role IN ('owner','admin','cs') AND ($1='' OR position($1 in lower(name))>0 OR position($1 in normalized_email)>0) ORDER BY role,created_at DESC,id",
     )
@@ -210,12 +263,24 @@ pub async fn admin_list(
         Err(_) => return db_unavailable(),
     };
     let mut summary = TeamSummary::default();
-    let members = rows.into_iter().map(|row| {
-        summary.total += 1;
-        if row.active { summary.active += 1; } else { summary.inactive += 1; }
-        match row.role.as_str() { "owner" => summary.owner += 1, "admin" => summary.admin += 1, "cs" => summary.cs += 1, _ => {} }
-        member_item(row)
-    }).collect();
+    let members = rows
+        .into_iter()
+        .map(|row| {
+            summary.total += 1;
+            if row.active {
+                summary.active += 1;
+            } else {
+                summary.inactive += 1;
+            }
+            match row.role.as_str() {
+                "owner" => summary.owner += 1,
+                "admin" => summary.admin += 1,
+                "cs" => summary.cs += 1,
+                _ => {}
+            }
+            member_item(row)
+        })
+        .collect();
     Json(TeamListResponse { members, summary }).into_response()
 }
 
@@ -228,7 +293,10 @@ pub async fn admin_detail(
         return response;
     }
     let Some(id) = canonical_user_id(&id) else {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "ID anggota tim tidak valid");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "ID anggota tim tidak valid",
+        );
     };
     let row = match sqlx::query_as::<_, TeamMemberRow>(
         "SELECT id,name,email,role,active,two_factor_enabled,permissions,created_at,updated_at FROM users WHERE id=$1 AND role IN ('admin','cs')",
@@ -241,7 +309,10 @@ pub async fn admin_detail(
         Ok(None) => return error_response(axum::http::StatusCode::NOT_FOUND, "Anggota tim tidak ditemukan"),
         Err(_) => return db_unavailable(),
     };
-    Json(TeamMemberResponse { member: member_item(row) }).into_response()
+    Json(TeamMemberResponse {
+        member: member_item(row),
+    })
+    .into_response()
 }
 
 pub async fn create_member(
@@ -249,21 +320,37 @@ pub async fn create_member(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<TeamMemberPayload>,
 ) -> Response {
-    let actor = match authorize(&headers, &state, "manageTeam", Some("team.manage_privileged")).await {
+    let actor = match authorize(
+        &headers,
+        &state,
+        "manageTeam",
+        Some("team.manage_privileged"),
+    )
+    .await
+    {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let name = normalize_name(payload.name.as_deref().unwrap_or_default());
     if !(2..=80).contains(&name.len()) {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "Nama anggota tim harus 2-80 karakter");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Nama anggota tim harus 2-80 karakter",
+        );
     }
     let email = normalize_email(payload.email.as_deref().unwrap_or_default());
     if !is_valid_email(&email) {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "Format email tidak valid");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Format email tidak valid",
+        );
     }
     let password = payload.password.unwrap_or_default();
     if password.len() < 6 || password.len() > 100 {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "Password minimal 6 karakter");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Password minimal 6 karakter",
+        );
     }
     let role = payload.role.unwrap_or_default();
     if let Err(response) = ensure_assignable_role(&actor.role, &role) {
@@ -286,7 +373,10 @@ pub async fn create_member(
     }
     let mut permissions = build_permissions(payload.permissions.as_ref(), &role);
     if current_actor.role != "owner" {
-        permissions = clamp_permissions_to_actor(permissions, &permissions_document(&current_actor.permissions));
+        permissions = clamp_permissions_to_actor(
+            permissions,
+            &permissions_document(&current_actor.permissions),
+        );
     }
     let permissions = permissions_array(&permissions);
     let inserted = sqlx::query_as::<_, TeamMemberRow>(
@@ -301,16 +391,38 @@ pub async fn create_member(
     .await;
     let member = match inserted {
         Ok(member) => member,
-        Err(error) if error.as_database_error().is_some_and(|database_error| database_error.is_unique_violation()) => {
-            return error_response(axum::http::StatusCode::BAD_REQUEST, "Email sudah dipakai akun lain");
+        Err(error)
+            if error
+                .as_database_error()
+                .is_some_and(|database_error| database_error.is_unique_violation()) =>
+        {
+            return error_response(
+                axum::http::StatusCode::BAD_REQUEST,
+                "Email sudah dipakai akun lain",
+            );
         }
         Err(_) => return db_unavailable(),
     };
-    if write_team_event(&mut tx, current_actor.id, member.id, "team_member_created", json!({"role":member.role,"permissions":permissions_json(&member.permissions)})).await.is_err() {
+    if write_team_event(
+        &mut tx,
+        current_actor.id,
+        member.id,
+        "team_member_created",
+        json!({"role":member.role,"permissions":permissions_json(&member.permissions)}),
+    )
+    .await
+    .is_err()
+    {
         return db_unavailable();
     }
-    if tx.commit().await.is_err() { return db_unavailable(); }
-    (axum::http::StatusCode::CREATED, Json(json!({"message":"Anggota tim berhasil dibuat","user":member_item(member)}))).into_response()
+    if tx.commit().await.is_err() {
+        return db_unavailable();
+    }
+    (
+        axum::http::StatusCode::CREATED,
+        Json(json!({"message":"Anggota tim berhasil dibuat","user":member_item(member)})),
+    )
+        .into_response()
 }
 
 pub async fn update_member(
@@ -319,17 +431,32 @@ pub async fn update_member(
     Path(id): Path<String>,
     Json(payload): Json<TeamMemberPayload>,
 ) -> Response {
-    let actor = match authorize(&headers, &state, "manageTeam", Some("team.manage_privileged")).await {
+    let actor = match authorize(
+        &headers,
+        &state,
+        "manageTeam",
+        Some("team.manage_privileged"),
+    )
+    .await
+    {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let Some(id) = canonical_user_id(&id) else {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "ID anggota tim tidak valid");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "ID anggota tim tidak valid",
+        );
     };
     let name = match payload.name {
         Some(value) => {
             let value = normalize_name(&value);
-            if !(2..=80).contains(&value.len()) { return error_response(axum::http::StatusCode::BAD_REQUEST, "Nama anggota tim harus 2-80 karakter"); }
+            if !(2..=80).contains(&value.len()) {
+                return error_response(
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "Nama anggota tim harus 2-80 karakter",
+                );
+            }
             Some(value)
         }
         None => None,
@@ -337,45 +464,83 @@ pub async fn update_member(
     let email = match payload.email {
         Some(value) => {
             let value = normalize_email(&value);
-            if !is_valid_email(&value) { return error_response(axum::http::StatusCode::BAD_REQUEST, "Format email tidak valid"); }
+            if !is_valid_email(&value) {
+                return error_response(
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "Format email tidak valid",
+                );
+            }
             Some(value)
         }
         None => None,
     };
     let password_hash = match payload.password.filter(|value| !value.is_empty()) {
-        Some(password) if !(6..=100).contains(&password.len()) => return error_response(axum::http::StatusCode::BAD_REQUEST, "Password minimal 6 karakter"),
-        Some(password) => match crate::sql_auth::hash_password(password).await { Ok(hash) => Some(hash), Err(error) => return error.into_response() },
+        Some(password) if !(6..=100).contains(&password.len()) => {
+            return error_response(
+                axum::http::StatusCode::BAD_REQUEST,
+                "Password minimal 6 karakter",
+            )
+        }
+        Some(password) => match crate::sql_auth::hash_password(password).await {
+            Ok(hash) => Some(hash),
+            Err(error) => return error.into_response(),
+        },
         None => None,
     };
     let requested_role = payload.role;
     let permissions_input = payload.permissions;
-    let mut tx = match state.pg_pool.begin().await { Ok(tx) => tx, Err(_) => return db_unavailable() };
-    let current_actor = match lock_actor(&mut tx, &actor).await { Ok(actor) => actor, Err(response) => return response };
-    let previous = match load_member_for_update(&mut tx, id).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return error_response(axum::http::StatusCode::NOT_FOUND, "Anggota tim tidak ditemukan"),
+    let mut tx = match state.pg_pool.begin().await {
+        Ok(tx) => tx,
         Err(_) => return db_unavailable(),
     };
-    if let Err(response) = ensure_manage_scope(&current_actor.role, &previous.role) { return response; }
+    let current_actor = match lock_actor(&mut tx, &actor).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let previous = match load_member_for_update(&mut tx, id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return error_response(
+                axum::http::StatusCode::NOT_FOUND,
+                "Anggota tim tidak ditemukan",
+            )
+        }
+        Err(_) => return db_unavailable(),
+    };
+    if let Err(response) = ensure_manage_scope(&current_actor.role, &previous.role) {
+        return response;
+    }
     let next_role = requested_role.unwrap_or_else(|| previous.role.clone());
-    if let Err(response) = ensure_assignable_role(&current_actor.role, &next_role) { return response; }
+    if let Err(response) = ensure_assignable_role(&current_actor.role, &next_role) {
+        return response;
+    }
     let role_changed = next_role != previous.role;
     let role = role_changed.then_some(next_role.clone());
     let permissions_requested = permissions_input.is_some() || role_changed;
     let next_permissions = if permissions_requested {
         let mut permissions = build_permissions(permissions_input.as_ref(), &next_role);
         if current_actor.role != "owner" {
-            permissions = clamp_permissions_to_actor(permissions, &permissions_document(&current_actor.permissions));
+            permissions = clamp_permissions_to_actor(
+                permissions,
+                &permissions_document(&current_actor.permissions),
+            );
         }
         Some(permissions_array(&permissions))
-    } else { None };
+    } else {
+        None
+    };
     let name_changed = name.as_ref().is_some_and(|value| value != &previous.name);
     let email_changed = email.as_ref().is_some_and(|value| value != &previous.email);
     let password_changed = password_hash.is_some();
-    let permission_changed = next_permissions.as_ref().is_some_and(|values| values != &previous.permissions);
+    let permission_changed = next_permissions
+        .as_ref()
+        .is_some_and(|values| values != &previous.permissions);
     let security_changed = role_changed || permission_changed || password_changed;
     if !name_changed && !email_changed && !permissions_requested && !security_changed {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "Tidak ada perubahan yang bisa disimpan");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Tidak ada perubahan yang bisa disimpan",
+        );
     }
     let update_name = if name_changed { name } else { None };
     let update_email = if email_changed { email } else { None };
@@ -395,7 +560,16 @@ pub async fn update_member(
     .await;
     let updated = match updated {
         Ok(row) => row,
-        Err(error) if error.as_database_error().is_some_and(|database_error| database_error.is_unique_violation()) => return error_response(axum::http::StatusCode::BAD_REQUEST, "Email sudah dipakai akun lain"),
+        Err(error)
+            if error
+                .as_database_error()
+                .is_some_and(|database_error| database_error.is_unique_violation()) =>
+        {
+            return error_response(
+                axum::http::StatusCode::BAD_REQUEST,
+                "Email sudah dipakai akun lain",
+            )
+        }
         Err(_) => return db_unavailable(),
     };
     if security_changed {
@@ -405,8 +579,11 @@ pub async fn update_member(
     if write_team_event(&mut tx, current_actor.id, id, "team_member_updated", json!({"before":{"role":previous.role,"active":previous.active,"permissions":permissions_json(&previous.permissions)},"after":{"role":updated.role,"active":updated.active,"permissions":permissions_json(&updated.permissions)},"securityChanged":security_changed})).await.is_err() {
         return db_unavailable();
     }
-    if tx.commit().await.is_err() { return db_unavailable(); }
-    Json(json!({"message":"Anggota tim berhasil diperbarui","user":member_item(updated)})).into_response()
+    if tx.commit().await.is_err() {
+        return db_unavailable();
+    }
+    Json(json!({"message":"Anggota tim berhasil diperbarui","user":member_item(updated)}))
+        .into_response()
 }
 
 async fn set_member_active(
@@ -415,22 +592,50 @@ async fn set_member_active(
     raw_id: String,
     forced_active: Option<bool>,
 ) -> Response {
-    let actor = match authorize(&headers, &state, "manageTeam", Some("team.manage_privileged")).await {
+    let actor = match authorize(
+        &headers,
+        &state,
+        "manageTeam",
+        Some("team.manage_privileged"),
+    )
+    .await
+    {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let Some(id) = canonical_user_id(&raw_id) else {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "ID anggota tim tidak valid");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "ID anggota tim tidak valid",
+        );
     };
-    if id == actor.id { return error_response(axum::http::StatusCode::BAD_REQUEST, "Akun sendiri tidak dapat diarsipkan dari halaman ini"); }
-    let mut tx = match state.pg_pool.begin().await { Ok(tx) => tx, Err(_) => return db_unavailable() };
-    let current_actor = match lock_actor(&mut tx, &actor).await { Ok(actor) => actor, Err(response) => return response };
-    let previous = match load_member_for_update(&mut tx,id).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return error_response(axum::http::StatusCode::NOT_FOUND, "Anggota tim tidak ditemukan"),
+    if id == actor.id {
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Akun sendiri tidak dapat diarsipkan dari halaman ini",
+        );
+    }
+    let mut tx = match state.pg_pool.begin().await {
+        Ok(tx) => tx,
         Err(_) => return db_unavailable(),
     };
-    if let Err(response) = ensure_manage_scope(&current_actor.role, &previous.role) { return response; }
+    let current_actor = match lock_actor(&mut tx, &actor).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let previous = match load_member_for_update(&mut tx, id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return error_response(
+                axum::http::StatusCode::NOT_FOUND,
+                "Anggota tim tidak ditemukan",
+            )
+        }
+        Err(_) => return db_unavailable(),
+    };
+    if let Err(response) = ensure_manage_scope(&current_actor.role, &previous.role) {
+        return response;
+    }
     let active = forced_active.unwrap_or(!previous.active);
     let security_changed = active != previous.active;
     let updated = match sqlx::query_as::<_,TeamMemberRow>(
@@ -443,20 +648,56 @@ async fn set_member_active(
     };
     if security_changed && sqlx::query("UPDATE auth_sessions SET state='revoked',owns_slot=false WHERE user_id=$1 AND state IN ('active','locked')")
         .bind(id).execute(&mut *tx).await.is_err() { return db_unavailable(); }
-    let action = if forced_active.is_some() { "team_member_archived" } else if active { "team_member_activated" } else { "team_member_deactivated" };
-    if write_team_event(&mut tx,current_actor.id,id,action,json!({"active":active,"previousActive":previous.active})).await.is_err() { return db_unavailable(); }
-    if tx.commit().await.is_err() { return db_unavailable(); }
-    let message = if forced_active.is_some() { "Anggota tim diarsipkan dan dinonaktifkan" } else if active { "Akun tim berhasil diaktifkan" } else { "Akun tim berhasil dinonaktifkan" };
-    if forced_active.is_some() { Json(json!({"message":message})).into_response() }
-    else { Json(json!({"message":message,"user":member_item(updated)})).into_response() }
+    let action = if forced_active.is_some() {
+        "team_member_archived"
+    } else if active {
+        "team_member_activated"
+    } else {
+        "team_member_deactivated"
+    };
+    if write_team_event(
+        &mut tx,
+        current_actor.id,
+        id,
+        action,
+        json!({"active":active,"previousActive":previous.active}),
+    )
+    .await
+    .is_err()
+    {
+        return db_unavailable();
+    }
+    if tx.commit().await.is_err() {
+        return db_unavailable();
+    }
+    let message = if forced_active.is_some() {
+        "Anggota tim diarsipkan dan dinonaktifkan"
+    } else if active {
+        "Akun tim berhasil diaktifkan"
+    } else {
+        "Akun tim berhasil dinonaktifkan"
+    };
+    if forced_active.is_some() {
+        Json(json!({"message":message})).into_response()
+    } else {
+        Json(json!({"message":message,"user":member_item(updated)})).into_response()
+    }
 }
 
-pub async fn toggle_member(headers: axum::http::HeaderMap, State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    set_member_active(headers,state,id,None).await
+pub async fn toggle_member(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    set_member_active(headers, state, id, None).await
 }
 
-pub async fn archive_member(headers: axum::http::HeaderMap, State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    set_member_active(headers,state,id,Some(false)).await
+pub async fn archive_member(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    set_member_active(headers, state, id, Some(false)).await
 }
 pub async fn reset_member_two_factor(
     headers: axum::http::HeaderMap,
@@ -468,10 +709,16 @@ pub async fn reset_member_two_factor(
         Err(response) => return response,
     };
     let Some(id) = canonical_user_id(&raw_id) else {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "ID anggota tim tidak valid");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "ID anggota tim tidak valid",
+        );
     };
     if id == actor.id {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, "Akun sendiri tidak dapat direset dari halaman ini");
+        return error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Akun sendiri tidak dapat direset dari halaman ini",
+        );
     }
     let mut tx = match state.pg_pool.begin().await {
         Ok(tx) => tx,
@@ -483,7 +730,12 @@ pub async fn reset_member_two_factor(
     };
     let target = match load_member_for_update(&mut tx, id).await {
         Ok(Some(row)) => row,
-        Ok(None) => return error_response(axum::http::StatusCode::NOT_FOUND, "Anggota tim tidak ditemukan"),
+        Ok(None) => {
+            return error_response(
+                axum::http::StatusCode::NOT_FOUND,
+                "Anggota tim tidak ditemukan",
+            )
+        }
         Err(_) => return db_unavailable(),
     };
     if let Err(response) = ensure_manage_scope(&current_actor.role, &target.role) {
@@ -497,7 +749,16 @@ pub async fn reset_member_two_factor(
         .bind(id).execute(&mut *tx).await.is_err() {
         return db_unavailable();
     }
-    if write_team_event(&mut tx, current_actor.id, id, "team_member_2fa_reset", json!({"previouslyEnabled":target.two_factor_enabled})).await.is_err() {
+    if write_team_event(
+        &mut tx,
+        current_actor.id,
+        id,
+        "team_member_2fa_reset",
+        json!({"previouslyEnabled":target.two_factor_enabled}),
+    )
+    .await
+    .is_err()
+    {
         return db_unavailable();
     }
     if tx.commit().await.is_err() {

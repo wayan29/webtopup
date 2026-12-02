@@ -1,13 +1,12 @@
 //! Bulk Site Config mutation policy: sensitive keys, canonical digest, effective changes.
 
-use serde::Deserialize;
-use serde_json::{Map, Value};
 use super::{
-    defaults::default_site_settings,
-    snapshot::SITE_CONFIG_REVISION_KEY,
+    defaults::default_site_settings, snapshot::SITE_CONFIG_REVISION_KEY,
     validation::validate_setting_json_value_for_policy,
 };
 use crate::services::idempotency::sha256_hex;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 /// Exact approved sensitive inventory for `settings.sensitive`.
 pub const SENSITIVE_SITE_SETTING_KEYS: &[&str] = &[
@@ -315,10 +314,7 @@ mod tests {
     #[test]
     fn reserved_and_unknown_keys_fail_closed() {
         let current = Map::new();
-        let reserved = Map::from_iter([(
-            SITE_CONFIG_REVISION_KEY.to_string(),
-            json!(1),
-        )]);
+        let reserved = Map::from_iter([(SITE_CONFIG_REVISION_KEY.to_string(), json!(1))]);
         assert_eq!(
             normalize_settings_intent(0, &reserved, &current)
                 .unwrap_err()

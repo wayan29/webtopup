@@ -57,12 +57,20 @@ pub fn compute_discount_amount(
     } else {
         return Err("Tipe diskon tidak valid");
     };
-    let capped = if max_discount > 0 { raw.min(max_discount) } else { raw };
+    let capped = if max_discount > 0 {
+        raw.min(max_discount)
+    } else {
+        raw
+    };
     let amount = capped.min(base_amount - 1).max(0);
     if amount < 1 && base_amount > 1 {
         return Err("Diskon tidak menghasilkan potongan");
     }
-    Ok(if base_amount == 1 { capped.min(1) } else { amount })
+    Ok(if base_amount == 1 {
+        capped.min(1)
+    } else {
+        amount
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -91,35 +99,64 @@ async fn load_discount(
     user_id: Option<Uuid>,
     ctx: &DiscountProductContext,
 ) -> Result<DiscountValidateResponse, Response> {
-    let row = sqlx::query("SELECT * FROM vouchers WHERE code=$1 AND kind='discount' AND NOT is_archived")
-        .bind(code)
-        .fetch_optional(pool)
-        .await
-        .map_err(|_| status_message(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Voucher store unavailable"))?
-        .ok_or_else(|| status_message(axum::http::StatusCode::BAD_REQUEST, "Kode voucher diskon tidak ditemukan"))?;
+    let row =
+        sqlx::query("SELECT * FROM vouchers WHERE code=$1 AND kind='discount' AND NOT is_archived")
+            .bind(code)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| {
+                status_message(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "Voucher store unavailable",
+                )
+            })?
+            .ok_or_else(|| {
+                status_message(
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "Kode voucher diskon tidak ditemukan",
+                )
+            })?;
     let now: chrono::DateTime<chrono::Utc> = chrono::Utc::now();
     let starts: Option<chrono::DateTime<chrono::Utc>> = row.get("starts_at");
     let expires: Option<chrono::DateTime<chrono::Utc>> = row.get("expires_at");
     if starts.is_some_and(|at| at > now) || expires.is_some_and(|at| at < now) {
-        return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Voucher diskon belum aktif atau sudah kedaluwarsa"));
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Voucher diskon belum aktif atau sudah kedaluwarsa",
+        ));
     }
     if !scope_allows(&row, ctx) {
-        return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Voucher diskon tidak berlaku untuk produk ini"));
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Voucher diskon tidak berlaku untuk produk ini",
+        ));
     }
     let max_uses: i64 = row.get("max_uses");
     let used_count: i64 = row.get("used_count");
     if used_count >= max_uses {
-        return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Kuota voucher diskon sudah habis"));
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Kuota voucher diskon sudah habis",
+        ));
     }
     let one_per_user: bool = row.get("one_per_user");
     let redeemed_by: Vec<Uuid> = row.get("redeemed_by_users");
     if one_per_user && user_id.is_some_and(|id| redeemed_by.contains(&id)) {
-        return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Anda sudah memakai voucher ini"));
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Anda sudah memakai voucher ini",
+        ));
     }
     let discount_type: String = row.get("discount_type");
     let discount_value: i64 = row.get("discount_value");
-    let discount_amount = compute_discount_amount(base_amount, &discount_type, discount_value, row.get("max_discount"), row.get("min_purchase"))
-        .map_err(|message| status_message(axum::http::StatusCode::BAD_REQUEST, message))?;
+    let discount_amount = compute_discount_amount(
+        base_amount,
+        &discount_type,
+        discount_value,
+        row.get("max_discount"),
+        row.get("min_purchase"),
+    )
+    .map_err(|message| status_message(axum::http::StatusCode::BAD_REQUEST, message))?;
     Ok(DiscountValidateResponse {
         valid: true,
         code: code.to_string(),
@@ -152,31 +189,80 @@ pub async fn consume_discount_voucher_sql(
     user_id: Option<Uuid>,
     product_ctx: &DiscountProductContext,
 ) -> Result<AppliedDiscount, Response> {
-    let row = sqlx::query("SELECT * FROM vouchers WHERE code=$1 AND kind='discount' AND NOT is_archived FOR UPDATE")
-        .bind(code).fetch_optional(&mut *conn).await
-        .map_err(|_| status_message(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Voucher store unavailable"))?
-        .ok_or_else(|| status_message(axum::http::StatusCode::BAD_REQUEST, "Kode voucher diskon tidak ditemukan"))?;
+    let row = sqlx::query(
+        "SELECT * FROM vouchers WHERE code=$1 AND kind='discount' AND NOT is_archived FOR UPDATE",
+    )
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| {
+        status_message(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Voucher store unavailable",
+        )
+    })?
+    .ok_or_else(|| {
+        status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Kode voucher diskon tidak ditemukan",
+        )
+    })?;
     let now = chrono::Utc::now();
     let starts: Option<chrono::DateTime<chrono::Utc>> = row.get("starts_at");
     let expires: Option<chrono::DateTime<chrono::Utc>> = row.get("expires_at");
     if starts.is_some_and(|at| at > now) || expires.is_some_and(|at| at < now) {
-        return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Voucher diskon belum aktif atau sudah kedaluwarsa"));
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Voucher diskon belum aktif atau sudah kedaluwarsa",
+        ));
     }
-    if !scope_allows(&row, product_ctx) { return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Voucher diskon tidak berlaku untuk produk ini")); }
+    if !scope_allows(&row, product_ctx) {
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Voucher diskon tidak berlaku untuk produk ini",
+        ));
+    }
     let max_uses: i64 = row.get("max_uses");
     let used: i64 = row.get("used_count");
-    if used >= max_uses { return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Kuota voucher diskon sudah habis")); }
+    if used >= max_uses {
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Kuota voucher diskon sudah habis",
+        ));
+    }
     let one_per_user: bool = row.get("one_per_user");
     let mut redeemed: Vec<Uuid> = row.get("redeemed_by_users");
-    if one_per_user && user_id.is_some_and(|id| redeemed.contains(&id)) { return Err(status_message(axum::http::StatusCode::BAD_REQUEST, "Anda sudah memakai voucher ini")); }
+    if one_per_user && user_id.is_some_and(|id| redeemed.contains(&id)) {
+        return Err(status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Anda sudah memakai voucher ini",
+        ));
+    }
     let discount_type: String = row.get("discount_type");
     let discount_value: i64 = row.get("discount_value");
-    let discount_amount = compute_discount_amount(base_amount, &discount_type, discount_value, row.get("max_discount"), row.get("min_purchase"))
-        .map_err(|message| status_message(axum::http::StatusCode::BAD_REQUEST, message))?;
-    if one_per_user { if let Some(id) = user_id { redeemed.push(id); } }
+    let discount_amount = compute_discount_amount(
+        base_amount,
+        &discount_type,
+        discount_value,
+        row.get("max_discount"),
+        row.get("min_purchase"),
+    )
+    .map_err(|message| status_message(axum::http::StatusCode::BAD_REQUEST, message))?;
+    if one_per_user {
+        if let Some(id) = user_id {
+            redeemed.push(id);
+        }
+    }
     let id: Uuid = row.get("id");
     sqlx::query("UPDATE vouchers SET used_count=used_count+1, redeemed_by_users=$2, is_redeemed=(used_count+1>=max_uses), updated_at=now() WHERE id=$1 AND used_count<max_uses")
         .bind(id).bind(&redeemed).execute(&mut *conn).await
         .map_err(|_| status_message(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
-    Ok(AppliedDiscount { voucher_id:id, code:code.to_owned(), discount_type, discount_value, discount_amount, final_price:(base_amount-discount_amount).max(0) })
+    Ok(AppliedDiscount {
+        voucher_id: id,
+        code: code.to_owned(),
+        discount_type,
+        discount_value,
+        discount_amount,
+        final_price: (base_amount - discount_amount).max(0),
+    })
 }

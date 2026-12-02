@@ -236,4 +236,3 @@ pub(super) struct PointsHistoryResponse {
     pub(super) summary: PointsHistorySummary,
     pub(super) meta: PointsHistoryMeta,
 }
-

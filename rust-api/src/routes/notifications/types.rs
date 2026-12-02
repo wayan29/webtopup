@@ -95,4 +95,3 @@ pub struct NotificationStats {
 
 pub const STUCK_TRANSACTION_MINUTES: i64 = 15;
 pub const HIGH_CALLBACK_ATTEMPT_THRESHOLD: i64 = 5;
-

@@ -103,8 +103,10 @@ end
 return generation
 "#;
 
-static GET_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(GET_SCRIPT_SOURCE));
-static SET_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(SET_SCRIPT_SOURCE));
+static GET_SCRIPT: LazyLock<redis::Script> =
+    LazyLock::new(|| redis::Script::new(GET_SCRIPT_SOURCE));
+static SET_SCRIPT: LazyLock<redis::Script> =
+    LazyLock::new(|| redis::Script::new(SET_SCRIPT_SOURCE));
 static INVALIDATE_SCRIPT: LazyLock<redis::Script> =
     LazyLock::new(|| redis::Script::new(INVALIDATE_SCRIPT_SOURCE));
 
@@ -242,7 +244,9 @@ fn decode_envelope<T: DeserializeOwned>(raw: &Option<String>) -> Option<CachedEn
             if StatusCode::from_u16(envelope.status).is_ok() {
                 Some(envelope)
             } else {
-                tracing::warn!("validation cache entry carries a non-HTTP status; treating as miss");
+                tracing::warn!(
+                    "validation cache entry carries a non-HTTP status; treating as miss"
+                );
                 None
             }
         }
@@ -409,10 +413,7 @@ mod tests {
 
     #[test]
     fn success_responses_use_the_thirty_second_ttl() {
-        assert_eq!(
-            ttl_ms_for_status(StatusCode::OK),
-            SUCCESS_CACHE_TTL_MS
-        );
+        assert_eq!(ttl_ms_for_status(StatusCode::OK), SUCCESS_CACHE_TTL_MS);
     }
 
     #[test]

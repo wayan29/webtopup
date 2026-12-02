@@ -80,9 +80,9 @@ Read smoke currently verifies direct Rust rejection for representative protected
 | Internal Path | Expected |
 | --- | --- |
 | `/v2/transactions` | `403` |
-| `/v2/transactions/admin?limit=1` | `403` |
+| `/v2/transactions/admin?limit=1` | `401` |
 | `/v2/deposits/admin/list?limit=1` | `403` |
-| `/v2/users/admin/list?limit=1` | `403` |
+| `/v2/users/admin/list?limit=1` | `401` |
 | `/v2/teams/admin/list` | `403` |
 | `/v2/settings/admin/all` | `403` |
 | `/v2/reports/sales/export` | `403` |

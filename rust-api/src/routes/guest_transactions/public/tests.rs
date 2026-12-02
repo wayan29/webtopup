@@ -8,22 +8,46 @@ mod lookup_input_tests {
     #[test]
     fn lookup_rejects_empty_and_oversized_identity_before_database_access() {
         for invoice_number in [String::new(), "   ".to_string(), "I".repeat(129)] {
-            assert!(guest_lookup_identity(&CheckGuestTransactionPayload { invoice_number, whatsapp: "081234567890".to_string() }).is_err());
+            assert!(guest_lookup_identity(&CheckGuestTransactionPayload {
+                invoice_number,
+                whatsapp: "081234567890".to_string()
+            })
+            .is_err());
         }
-        for whatsapp in [String::new(), "1234567".to_string(), "1".repeat(21), format!("{}081234567890", " ".repeat(21))] {
-            assert!(guest_lookup_identity(&CheckGuestTransactionPayload { invoice_number: "INV1".to_string(), whatsapp }).is_err());
+        for whatsapp in [
+            String::new(),
+            "1234567".to_string(),
+            "1".repeat(21),
+            format!("{}081234567890", " ".repeat(21)),
+        ] {
+            assert!(guest_lookup_identity(&CheckGuestTransactionPayload {
+                invoice_number: "INV1".to_string(),
+                whatsapp
+            })
+            .is_err());
         }
     }
 
     #[test]
     fn lookup_keeps_existing_phone_formats_and_boundary_lengths() {
-        for (raw, expected) in [("+62 (812) 3456-7890", "6281234567890"), ("081234567890", "081234567890"), ("12345678", "12345678"), ("12345678901234567890", "12345678901234567890")] {
-            let payload = CheckGuestTransactionPayload { invoice_number: " INV1 ".to_string(), whatsapp: raw.to_string() };
+        for (raw, expected) in [
+            ("+62 (812) 3456-7890", "6281234567890"),
+            ("081234567890", "081234567890"),
+            ("12345678", "12345678"),
+            ("12345678901234567890", "12345678901234567890"),
+        ] {
+            let payload = CheckGuestTransactionPayload {
+                invoice_number: " INV1 ".to_string(),
+                whatsapp: raw.to_string(),
+            };
             let (invoice, phone) = guest_lookup_identity(&payload).unwrap();
             assert_eq!(invoice, "INV1");
             assert_eq!(phone, expected);
         }
-        let payload = CheckGuestTransactionPayload { invoice_number: "I".repeat(128), whatsapp: format!("{}081234567890", " ".repeat(20)) };
+        let payload = CheckGuestTransactionPayload {
+            invoice_number: "I".repeat(128),
+            whatsapp: format!("{}081234567890", " ".repeat(20)),
+        };
         assert!(guest_lookup_identity(&payload).is_ok());
     }
 }
@@ -44,7 +68,13 @@ async fn checkout_voucher_error_escapes_message_markup() {
         "<img src=x onerror=alert(1)>",
         &quote,
     );
-    let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 8192).await.unwrap().to_vec()).unwrap();
+    let html = String::from_utf8(
+        axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
     assert!(!html.contains("<img src=x onerror=alert(1)>"));
 }
@@ -52,8 +82,22 @@ async fn checkout_voucher_error_escapes_message_markup() {
 #[tokio::test]
 async fn checkout_form_escapes_alert_message_markup() {
     let quote = CheckoutQuote::fixture_default();
-    let response = checkout_form(StatusCode::BAD_REQUEST, Uuid::nil(), "<svg/onload=alert(1)>", "target", "081234567890", "", &quote);
-    let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 8192).await.unwrap().to_vec()).unwrap();
+    let response = checkout_form(
+        StatusCode::BAD_REQUEST,
+        Uuid::nil(),
+        "<svg/onload=alert(1)>",
+        "target",
+        "081234567890",
+        "",
+        &quote,
+    );
+    let html = String::from_utf8(
+        axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(html.contains("&lt;svg/onload=alert(1)&gt;"));
     assert!(!html.contains("<svg/onload=alert(1)>"));
 }
@@ -70,7 +114,13 @@ async fn checkout_form_escapes_target_and_phone_values() {
         "",
         &quote,
     );
-    let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 8192).await.unwrap().to_vec()).unwrap();
+    let html = String::from_utf8(
+        axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(html.contains("value='&lt;img src=x&gt;'"));
     assert!(html.contains("value='0812&#39; autofocus onfocus=alert(1)'"));
     assert!(!html.contains("value='0812' autofocus"));
@@ -78,10 +128,18 @@ async fn checkout_form_escapes_target_and_phone_values() {
 
 #[tokio::test]
 async fn checkout_lookup_alert_preserves_plain_text() {
-    let response = checkout_lookup_form(StatusCode::BAD_REQUEST, "INV-TEST", "Periksa 8 < 10 & coba lagi.");
-    let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+    let response = checkout_lookup_form(
+        StatusCode::BAD_REQUEST,
+        "INV-TEST",
+        "Periksa 8 < 10 & coba lagi.",
+    );
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
     let html = std::str::from_utf8(&body).unwrap();
-    assert!(html.contains("<p role='alert' tabindex='-1' autofocus>Periksa 8 &lt; 10 &amp; coba lagi.</p>"));
+    assert!(html.contains(
+        "<p role='alert' tabindex='-1' autofocus>Periksa 8 &lt; 10 &amp; coba lagi.</p>"
+    ));
 }
 
 fn submit_guest_checkout_fixture(
@@ -94,17 +152,21 @@ fn submit_guest_checkout_fixture(
 ) -> impl Future<Output = Response> {
     let mut headers = HeaderMap::new();
     headers.insert("idempotency-key", key.parse().expect("UUID header"));
-    create_public(headers, State(fixture.app_state()), Json(GuestCreatePayload {
-        product_code: Some("CHECKOUT-TEST".into()),
-        target: Some(target),
-        whatsapp: Some("081234567890".into()),
-        payment_method_id: Some(method.to_string()),
-        server_id: None,
-        email: None,
-        use_flash_sale,
-        voucher_code: voucher_code.map(str::to_owned),
-        turnstile_token: None,
-    }))
+    create_public(
+        headers,
+        State(fixture.app_state()),
+        Json(GuestCreatePayload {
+            product_code: Some("CHECKOUT-TEST".into()),
+            target: Some(target),
+            whatsapp: Some("081234567890".into()),
+            payment_method_id: Some(method.to_string()),
+            server_id: None,
+            email: None,
+            use_flash_sale,
+            voucher_code: voucher_code.map(str::to_owned),
+            turnstile_token: None,
+        }),
+    )
 }
 
 #[tokio::test]
@@ -382,10 +444,27 @@ async fn checkout_in_progress_keeps_the_original_submission() -> anyhow::Result<
         voucher_code: String::new(),
         action: CheckoutPreviewAction::Confirm,
     };
-    let quoted = CheckoutQuote { product_price: CHECKOUT_FIXTURE_PRICE, admin_fee: CHECKOUT_FIXTURE_ADMIN_FEE, discount_amount: None, voucher_code: None, unique_code: false, flash_sale: false, total: CHECKOUT_FIXTURE_PRICE + CHECKOUT_FIXTURE_ADMIN_FEE };
-    let response = checkout_failure_form(crate::services::idempotency::in_progress_response(), &form, &quoted).await;
+    let quoted = CheckoutQuote {
+        product_price: CHECKOUT_FIXTURE_PRICE,
+        admin_fee: CHECKOUT_FIXTURE_ADMIN_FEE,
+        discount_amount: None,
+        voucher_code: None,
+        unique_code: false,
+        flash_sale: false,
+        total: CHECKOUT_FIXTURE_PRICE + CHECKOUT_FIXTURE_ADMIN_FEE,
+    };
+    let response = checkout_failure_form(
+        crate::services::idempotency::in_progress_response(),
+        &form,
+        &quoted,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    let html = String::from_utf8(axum::body::to_bytes(response.into_body(), 8192).await?.to_vec())?;
+    let html = String::from_utf8(
+        axum::body::to_bytes(response.into_body(), 8192)
+            .await?
+            .to_vec(),
+    )?;
     assert!(html.contains("Pesanan sedang diproses"));
     assert!(html.contains("kirim ulang tanpa mengubah isian"));
     assert!(html.contains(&format!("name='key' value='{}'", form.key)));
@@ -482,7 +561,8 @@ async fn checkout_preview_http_creates_order_only_on_confirmation() -> anyhow::R
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL and Redis"]
-async fn checkout_preview_http_tracks_invoice_status_and_replaces_expired_order() -> anyhow::Result<()> {
+async fn checkout_preview_http_tracks_invoice_status_and_replaces_expired_order(
+) -> anyhow::Result<()> {
     with_checkout_preview(async |fixture, _, address, client| {
             let url = format!("http://{address}/checkout");
             let key = Uuid::new_v4().to_string();
@@ -600,18 +680,18 @@ async fn checkout_preview_http_tracks_invoice_status_and_replaces_expired_order(
 }
 
 async fn with_guest_checkout_fixture(
-    scenario: impl for<'a> std::ops::AsyncFnOnce(
-        &'a Fixture, Uuid,
-    ) -> anyhow::Result<()>,
+    scenario: impl for<'a> std::ops::AsyncFnOnce(&'a Fixture, Uuid) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let fixture = Fixture::create(
         &std::env::var("CHECKOUT_FIXTURE_POSTGRES")?,
         &std::env::var("CHECKOUT_FIXTURE_REDIS")?,
-    ).await?;
+    )
+    .await?;
     let result = async {
         let method = seed_checkout_fixture(&fixture.pool).await?;
         scenario(&fixture, method).await
-    }.await;
+    }
+    .await;
     result.and(fixture.cleanup().await)
 }
 
@@ -696,7 +776,8 @@ async fn guest_checkout_json_consumes_single_use_voucher_once() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL and Redis"]
-async fn checkout_preview_http_replays_concurrent_confirmations_without_discounts() -> anyhow::Result<()> {
+async fn checkout_preview_http_replays_concurrent_confirmations_without_discounts(
+) -> anyhow::Result<()> {
     with_checkout_preview(async |fixture, _, address, client| {
             let url = format!("http://{address}/checkout");
             let key = Uuid::new_v4().to_string();
@@ -911,7 +992,8 @@ async fn checkout_preview_http_enforces_voucher_scope() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL and Redis"]
-async fn checkout_preview_http_revalidates_voucher_before_confirmation_and_preserves_receipt() -> anyhow::Result<()> {
+async fn checkout_preview_http_revalidates_voucher_before_confirmation_and_preserves_receipt(
+) -> anyhow::Result<()> {
     with_checkout_preview(async |fixture, _, address, client| {
             let url = format!("http://{address}/checkout");
             let phone = "081234567890";
@@ -1929,7 +2011,8 @@ async fn checkout_preview_http_reprices_after_flash_sellout() -> anyhow::Result<
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL and Redis"]
-async fn checkout_preview_http_recalculates_percentage_voucher_after_flash_sellout() -> anyhow::Result<()> {
+async fn checkout_preview_http_recalculates_percentage_voucher_after_flash_sellout(
+) -> anyhow::Result<()> {
     with_checkout_preview(async |fixture, method, address, client| {
             seed_single_unit_flash(&fixture.pool).await?;
             sqlx::query("INSERT INTO vouchers(code,kind,discount_type,discount_value,max_uses,min_purchase) VALUES('RACE1K','discount','percentage',10,1,0)").execute(&fixture.pool).await?;
@@ -2001,22 +2084,45 @@ async fn seed_single_unit_flash(pool: &sqlx::PgPool) -> sqlx::Result<Uuid> {
 }
 
 async fn submit_flash_checkout(
-    fixture: &Fixture, method: Uuid, key: String, target: String,
+    fixture: &Fixture,
+    method: Uuid,
+    key: String,
+    target: String,
 ) -> anyhow::Result<(StatusCode, axum::body::Bytes)> {
-    let response = submit_guest_checkout_fixture(fixture, method, &key, target, Some(true), None).await;
+    let response =
+        submit_guest_checkout_fixture(fixture, method, &key, target, Some(true), None).await;
     let status = response.status();
-    anyhow::ensure!(status != StatusCode::SERVICE_UNAVAILABLE, "fixture checkout entered maintenance mode");
-    Ok((status, axum::body::to_bytes(response.into_body(), 65536).await?))
+    anyhow::ensure!(
+        status != StatusCode::SERVICE_UNAVAILABLE,
+        "fixture checkout entered maintenance mode"
+    );
+    Ok((
+        status,
+        axum::body::to_bytes(response.into_body(), 65536).await?,
+    ))
 }
 
 fn checkout_preview_form(
-    client: &reqwest::Client, url: &str, key: &str, target: &str, whatsapp: &str, code: &str, action: &str,
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    target: &str,
+    whatsapp: &str,
+    code: &str,
+    action: &str,
 ) -> reqwest::RequestBuilder {
-    client.post(url)
-        .header("host", "127.0.0.1:19012").header("origin", "http://127.0.0.1:19012")
+    client
+        .post(url)
+        .header("host", "127.0.0.1:19012")
+        .header("origin", "http://127.0.0.1:19012")
         .header("referer", "http://127.0.0.1:19012/checkout")
-        .form(&[("key", key), ("target", target), ("whatsapp", whatsapp),
-            ("voucherCode", code), ("action", action)])
+        .form(&[
+            ("key", key),
+            ("target", target),
+            ("whatsapp", whatsapp),
+            ("voucherCode", code),
+            ("action", action),
+        ])
 }
 
 #[tokio::test]
