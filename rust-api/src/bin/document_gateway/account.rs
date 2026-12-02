@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 #[path = "checkout.rs"]
 mod checkout;
+#[path = "provider_callback.rs"]
+mod provider_callback;
 
 #[derive(Clone, Copy)]
 struct Route {
@@ -66,7 +68,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
             ),
         );
     }
-    checkout::routes(router)
+    provider_callback::routes(checkout::routes(router))
 }
 
 #[derive(Deserialize)]
