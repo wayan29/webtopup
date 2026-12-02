@@ -34,6 +34,12 @@ pub async fn me_balance_history(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if user.role != "member" {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Hanya member yang dapat mengakses data ini",
+        );
+    }
     let rows = match sqlx::query("SELECT id::text id, 'adjustment'::text kind, amount, reason description, id::text reference, created_at, balance_before, balance_after FROM user_balance_adjustments WHERE user_id=$1 UNION ALL SELECT id::text, kind, amount, source, source, created_at, NULL::bigint, balance_after FROM ledger_entries WHERE user_id=$1 AND kind <> 'adjustment' ORDER BY created_at DESC")
         .bind(user.id).fetch_all(&state.pg_pool).await { Ok(rows)=>rows, Err(_)=>return unavailable() };
     let items = rows

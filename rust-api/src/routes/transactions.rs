@@ -957,16 +957,19 @@ pub async fn member_transactions(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if proxy_user.role != "member" {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Hanya member yang dapat mengakses data ini",
+        );
+    }
     let user_id = proxy_user.id;
-    let role = proxy_user.role.as_str();
-    let all_users = matches!(role, "owner" | "admin" | "cs");
     let member_rows = match sqlx::query(
         "SELECT t.id,t.user_id,t.product_id,t.reference_id,t.partner_ref,t.amount,t.status,t.refunded,t.snapshot,t.created_at,t.updated_at,t.target,t.source,t.provider_reference,t.provider_result,\
          COALESCE(u.name,'') user_name,COALESCE(p.name,'') product_name,COALESCE(p.code,'') product_code \
          FROM financial_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN products p ON p.id=t.product_id \
-         WHERE t.kind='member' AND ($1 OR t.user_id=$2) ORDER BY t.created_at DESC",
+         WHERE t.kind='member' AND t.user_id=$1 ORDER BY t.created_at DESC",
     )
-    .bind(all_users)
     .bind(user_id)
     .fetch_all(&state.pg_pool)
     .await
@@ -989,15 +992,13 @@ pub async fn member_transactions(
             "message":row.get::<Value,_>("provider_result").get("message").and_then(Value::as_str)
         })
     }).collect::<Vec<_>>();
-    if !all_users {
-        let guest_rows = match sqlx::query(
+    let guest_rows = match sqlx::query(
             "SELECT gt.id,gt.product_id,gt.user_id,gt.invoice_number,gt.target,gt.total_amount,gt.payment_status,gt.transaction_status,gt.created_at,gt.updated_at,gt.vendor_trx_id,gt.sn,gt.provider_result,COALESCE(p.name,'') product_name,COALESCE(p.code,'') product_code FROM guest_transactions gt LEFT JOIN products p ON p.id=gt.product_id WHERE gt.user_id=$1 ORDER BY gt.created_at DESC",
         ).bind(user_id).fetch_all(&state.pg_pool).await { Ok(rows)=>rows,Err(_)=>return internal_error() };
-        items.extend(guest_rows.into_iter().map(|row| {
+    items.extend(guest_rows.into_iter().map(|row| {
             let id=row.get::<uuid::Uuid,_>("id"); let created_at=row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"); let updated_at=row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at");
             serde_json::json!({"_id":id.to_string(),"user":user_id.to_string(),"product":{"_id":row.get::<uuid::Uuid,_>("product_id").to_string(),"name":row.get::<String,_>("product_name"),"code":row.get::<String,_>("product_code")},"target":row.get::<String,_>("target"),"amount":row.get::<i64,_>("total_amount"),"status":row.get::<String,_>("transaction_status"),"paymentStatus":row.get::<String,_>("payment_status"),"referenceId":row.get::<String,_>("invoice_number"),"vendorTrxId":row.try_get::<Option<String>,_>("vendor_trx_id").ok().flatten(),"sn":row.try_get::<Option<String>,_>("sn").ok().flatten(),"source":"guest","createdAt":created_at.to_rfc3339(),"updatedAt":updated_at.to_rfc3339(),"providerResult":row.get::<Value,_>("provider_result")})
         }));
-    }
     items.sort_by(|left, right| {
         right
             .get("createdAt")

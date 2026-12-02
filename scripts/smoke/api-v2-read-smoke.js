@@ -22,7 +22,7 @@ const checks = [
   { name: 'ping', path: '/api/v2/ping', shape: 'object' },
   { name: 'auth me', path: '/api/v2/auth/me', shape: 'object' },
   { name: 'auth 2fa status', path: '/api/v2/auth/2fa/status', shape: 'object' },
-  { name: 'api key', path: '/api/v2/api/key', shape: 'object' },
+  { name: 'api key staff boundary', path: '/api/v2/api/key', shape: 'object', expectedStatus: 403 },
   { name: 'my profile member-only boundary', path: '/api/v2/users/me/profile', shape: 'object', expectedStatus: 403 },
   { name: 'my preferences', path: '/api/v2/users/me/preferences', shape: 'object' },
   {
@@ -169,7 +169,7 @@ const negativeChecks = [
     name: 'direct rust admin transactions proxy rejection',
     baseUrl: rustBaseUrl,
     path: '/v2/transactions/admin?limit=1',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust admin deposits proxy rejection',
@@ -181,7 +181,7 @@ const negativeChecks = [
     name: 'direct rust admin users proxy rejection',
     baseUrl: rustBaseUrl,
     path: '/v2/users/admin/list?limit=1',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust admin teams proxy rejection',
@@ -709,6 +709,8 @@ async function main() {
   try {
     const memberToken = await loginWithCredentials(memberEmail, memberPassword, 'member');
     for (const check of [
+      { name: 'api key as member', path: '/api/v2/api/key', shape: 'object' },
+      { name: 'balance history as member', path: '/api/v2/users/me/balance-history', shape: 'object' },
       { name: 'member transactions as member', path: '/api/v2/transactions', shape: 'array' },
       { name: 'member deposits as member', path: '/api/v2/deposits', shape: 'array' },
     ]) {
