@@ -124,6 +124,16 @@ export function initAuthSessionRuntime(
         delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => Date.now(),
         refresh: async () => {
+            // Presence only checks for the HttpOnly cookie pair; refresh still validates it.
+            if (!accessTokenStore.get()) {
+                const presence = await api.get('/auth/session-presence', { _skipAuthRefresh: true } as never);
+                if (presence.data?.hasSession === false) {
+                    throw Object.assign(new Error('No session cookies'), {
+                        response: { status: 401, data: { error: { code: 'AUTH_TOKEN_INVALID', message: 'No session cookies' } } },
+                    });
+                }
+                if (presence.data?.hasSession !== true) throw new Error('Invalid session presence response');
+            }
             const res = await api.post('/auth/refresh', {}, { _skipAuthRefresh: true } as never);
             return parseValidatedRefreshResponse(res.data as Record<string, unknown>);
         },

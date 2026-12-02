@@ -83,6 +83,7 @@ async function mockPublicApi(page: Page, overrides: Record<string, unknown> = {}
       return;
     }
 
+    if (url.pathname === '/api/v2/auth/session-presence') return fulfillJson(route, { hasSession: false });
     if (url.pathname === '/api/v2/auth/refresh') return fulfillJson(route, { error: { code: 'AUTH_SESSION_EXPIRED', message: 'Unauthorized' } }, 401);
     if (url.pathname === '/api/v2/settings/public') return fulfillJson(route, settings);
     if (url.pathname === '/api/v2/categories') return fulfillJson(route, [{ _id: product.categoryId._id, name: 'Game', slug: 'game', icon: '🎮', sortOrder: 1, status: true }]);

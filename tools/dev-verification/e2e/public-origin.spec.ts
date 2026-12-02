@@ -5,20 +5,21 @@ test.describe.configure({ timeout: 120_000 });
 
 test('trusted HTTPS edge serves production React and Node-to-Rust health', async ({ page, baseURL }) => {
   expect(baseURL).toBe('https://webtopup.local.test:9443');
-  const anonymousRefreshes: Array<{ status: number; code: unknown }> = [];
-  page.on('response', async (refreshResponse) => {
-    if (new URL(refreshResponse.url()).pathname !== '/api/v2/auth/refresh') return;
-    const payload = await refreshResponse.json() as { code?: unknown; error?: { code?: unknown } };
-    anonymousRefreshes.push({ status: refreshResponse.status(), code: payload.error?.code ?? payload.code });
+  const anonymousRefreshes: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/v2/auth/refresh') anonymousRefreshes.push(request.url());
   });
+  const pendingPresence = page.waitForResponse((item) => new URL(item.url()).pathname === '/api/v2/auth/session-presence');
   const response = await page.goto('/');
   expect(response?.status()).toBe(200);
   const root = page.locator('#root');
   await expect(root).toBeAttached();
   await expect(root).not.toBeEmpty();
   await expect(page.getByText('Verifikasi sesi tertunda')).toHaveCount(0);
-  await expect.poll(() => anonymousRefreshes.length).toBeGreaterThan(0);
-  expect(anonymousRefreshes.every((item) => item.status === 401 && item.code === 'AUTH_TOKEN_INVALID')).toBe(true);
+  const presence = await pendingPresence;
+  expect(presence.status()).toBe(200);
+  expect(await presence.json()).toEqual({ hasSession: false });
+  expect(anonymousRefreshes).toEqual([]);
 
   const health = await page.evaluate(async () => {
     const response = await fetch('/api/v2/health');
