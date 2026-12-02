@@ -341,6 +341,13 @@ function App() {
           <Route path="leaderboard" element={<Leaderboard />} />
           <Route path="articles" element={<Articles />} />
           <Route path="articles/:slug" element={<Articles />} />
+          <Route path="*" element={
+            <div className="mx-auto w-full max-w-3xl px-4 py-16 text-center">
+              <h1 className="text-3xl font-black ui-text">Halaman tidak ditemukan</h1>
+              <p className="mt-3 ui-text-muted">Alamat yang kamu buka tidak tersedia.</p>
+              <a href="/" className="ui-accent-solid mt-6 inline-flex rounded-xl px-5 py-3 font-semibold">Kembali ke Beranda</a>
+            </div>
+          } />
 
           {/* Protected Routes */}
           <Route path="deposit" element={

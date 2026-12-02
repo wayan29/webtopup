@@ -43,3 +43,6 @@ jobs:
 
       - name: Build client and server
         run: npm run build
+
+      - name: Test gateway document routing
+        run: node --test server/dist/app.routing.test.js
