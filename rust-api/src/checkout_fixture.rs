@@ -226,6 +226,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0058_giveaway_campaigns.sql",
         include_str!("../migrations/0058_giveaway_campaigns.sql"),
     ),
+    (
+        "0059_digiflazz_pricelist_sync.sql",
+        include_str!("../migrations/0059_digiflazz_pricelist_sync.sql"),
+    ),
 ];
 
 pub struct Fixture {

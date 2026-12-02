@@ -1601,6 +1601,8 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.post('/vendors/digiflazz/settings', { preHandler: [authenticate, hasPermission('manageVendors'), requireStepUp('integrations.credentials')] }, proxyRequest);
     app.all('/vendors/digiflazz/balance', { preHandler: [authenticate, hasPermission('manageVendors')] }, proxyRequest);
     app.post('/vendors/digiflazz/pricelist/fetch', { preHandler: [authenticate, hasPermission('manageVendors')] }, proxyRequest);
+    app.get('/vendors/digiflazz/pricelist/sync-settings', { preHandler: [authenticate, hasPermission('manageVendors')] }, proxyRequest);
+    app.put('/vendors/digiflazz/pricelist/sync-settings', { preHandler: [authenticate, hasPermission('manageVendors')] }, proxyRequest);
     app.get('/vendors/digiflazz/internal-purchases', { preHandler: [authenticate, hasPermission('manageVendors')] }, proxyRequest);
     app.post('/vendors/digiflazz/internal-purchases', { preHandler: [authenticate, hasPermission('manageVendors'), adminFinancialMutationRateLimit] }, proxyRequest);
     app.post('/vendors/tokovoucher/settings', { preHandler: [authenticate, hasPermission('manageVendors'), requireStepUp('integrations.credentials')] }, proxyRequest);

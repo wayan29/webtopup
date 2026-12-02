@@ -137,39 +137,6 @@ fn map_digiflazz_purchase_status(value: Option<&str>) -> String {
     }
 }
 
-pub(super) async fn fetch_digiflazz_pricelist_remote(
-    credentials: &VendorCredentials,
-    base_url: &str,
-) -> Vec<Value> {
-    let signature = format!(
-        "{:x}",
-        md5::compute(format!(
-            "{}{}pricelist",
-            credentials.username, credentials.secret
-        ))
-    );
-    let payload =
-        serde_json::json!({"cmd":"prepaid","username":credentials.username,"sign":signature});
-    let Ok(response) = reqwest::Client::new()
-        .post(format!("{}/price-list", base_url.trim_end_matches('/')))
-        .json(&payload)
-        .send()
-        .await
-    else {
-        return Vec::new();
-    };
-    let Ok(body) = response.json::<Value>().await else {
-        return Vec::new();
-    };
-    body.get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(Value::is_object)
-        .collect()
-}
-
 pub(super) async fn sync_product_items(
     pool: &PgPool,
     vendor_name: &str,

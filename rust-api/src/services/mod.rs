@@ -7,6 +7,7 @@ pub mod identifier_integrity;
 pub mod local_fault;
 pub mod managed_asset_registry;
 pub mod managed_assets;
+pub(crate) mod pricelist_sync;
 pub mod seller_secrecy;
 pub mod seller_secrets;
 pub mod seller_sql;

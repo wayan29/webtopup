@@ -66,20 +66,34 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind API v2 on {addr}"))?;
+    let scheduler_pool = state.pg_pool.clone();
+    let scheduler = tokio::spawn(async move {
+        use crate::services::pricelist_sync::SyncError;
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(30));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticks.tick().await;
+            match routes::vendors::run_digiflazz_pricelist_sync(&scheduler_pool, true).await {
+                Ok(_) | Err(SyncError::NotDue | SyncError::Running | SyncError::Cooldown) => {}
+                Err(_) => tracing::warn!("Digiflazz pricelist scheduled sync failed"),
+            }
+        }
+    });
 
     info!(%addr, "API v2 listening");
-    axum::serve(listener, app)
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("API v2 server failed")?;
+        .await;
+    scheduler.abort();
+    result.context("API v2 server failed")?;
 
     telemetry.shutdown();
     Ok(())
 }
 
 async fn verify_sql_schema(pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    const EXPECTED_MIGRATIONS: i64 = 49;
-    const EXPECTED_HEAD: &str = "0058_giveaway_campaigns.sql";
+    const EXPECTED_MIGRATIONS: i64 = 50;
+    const EXPECTED_HEAD: &str = "0059_digiflazz_pricelist_sync.sql";
     use sqlx::Row;
     let row = sqlx::query(
         "SELECT count(*)::BIGINT AS applied, max(version) AS head FROM schema_migrations",
