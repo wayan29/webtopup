@@ -3,8 +3,8 @@ use sqlx::{postgres::PgRow, Row};
 
 use crate::utils::bson::{optional_i64, optional_string, read_string};
 
-use crate::services::audit_sanitize::sanitize_audit_document;
 use super::types::AuditLogItem;
+use crate::services::audit_sanitize::sanitize_audit_document;
 
 /// Mirrors the historical audit document shape built from a SQL row: payload fields win,
 /// actor/action defaults fill the gaps, and `correlation` is merged into the metadata object.
@@ -24,7 +24,17 @@ pub(super) fn audit_event_value(row: &PgRow) -> Value {
         "createdAt".to_string(),
         Value::String(created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
     );
-    for field in ["actorName", "actorEmail", "actorRole", "resource", "method", "path", "summary", "ip", "userAgent"] {
+    for field in [
+        "actorName",
+        "actorEmail",
+        "actorRole",
+        "resource",
+        "method",
+        "path",
+        "summary",
+        "ip",
+        "userAgent",
+    ] {
         if let Some(value) = payload_object.get(field) {
             document.insert(field.to_string(), value.clone());
         }
@@ -39,7 +49,9 @@ pub(super) fn audit_event_value(row: &PgRow) -> Value {
         ("summary", String::new()),
     ];
     for (field, value) in defaults {
-        document.entry(field.to_string()).or_insert(Value::String(value));
+        document
+            .entry(field.to_string())
+            .or_insert(Value::String(value));
     }
     if let Some(code) = payload.get("statusCode").and_then(Value::as_i64) {
         document.insert("statusCode".to_string(), Value::from(code));

@@ -5,11 +5,7 @@ use std::sync::Arc;
 
 use axum::{extract::State, response::IntoResponse, response::Response, Json};
 
-use crate::{
-    security::require_proxy_context,
-    state::AppState,
-    utils::dates::timestamp_now,
-};
+use crate::{security::require_proxy_context, state::AppState, utils::dates::timestamp_now};
 
 use queries::ops_snapshot_queries;
 use types::OpsSnapshotResponse;
@@ -36,6 +32,6 @@ pub async fn ops_snapshot(
         vendors,
         stuck,
         promo,
-    }).into_response()
+    })
+    .into_response()
 }
-

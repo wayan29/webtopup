@@ -319,10 +319,7 @@ mod tests {
         fs::create_dir_all(&staging).unwrap();
         let path = staging.join("collision.part");
         File::create(&path).unwrap();
-        let result = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
+        let result = OpenOptions::new().write(true).create_new(true).open(&path);
         assert!(result.is_err());
         if let Some(base) = root.parent() {
             let _ = fs::remove_dir_all(base);

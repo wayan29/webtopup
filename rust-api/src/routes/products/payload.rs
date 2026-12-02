@@ -1,4 +1,8 @@
-use axum::{http::StatusCode, response::{IntoResponse, Response}, Json};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -333,7 +337,10 @@ pub(super) async fn resolve_product_type_by_id(
 }
 
 fn field_string(payload: &Value, key: &str) -> Option<String> {
-    payload.get(key).and_then(value_to_string).map(|value| value.trim().to_string())
+    payload
+        .get(key)
+        .and_then(value_to_string)
+        .map(|value| value.trim().to_string())
 }
 
 fn nested_field_string(payload: &Value, key: &str) -> Option<String> {
@@ -353,7 +360,10 @@ fn value_to_string(value: &Value) -> Option<String> {
 }
 
 fn value_string(value: Option<&Value>) -> Option<String> {
-    value.and_then(value_to_string).map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+    value
+        .and_then(value_to_string)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn field_id(payload: &Value, key: &str) -> Option<String> {
@@ -398,9 +408,21 @@ fn field_bool(payload: &Value, key: &str) -> Option<bool> {
 
 fn price_from_value(value: &Value) -> ProductPrice {
     ProductPrice {
-        basic: value.get("basic").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or_default(),
-        gold: value.get("gold").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or_default(),
-        platinum: value.get("platinum").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or_default(),
+        basic: value
+            .get("basic")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or_default(),
+        gold: value
+            .get("gold")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or_default(),
+        platinum: value
+            .get("platinum")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or_default(),
     }
 }
 
@@ -413,9 +435,21 @@ fn vendor_from_value(value: &Value) -> ProductVendor {
 
 fn normalize_price_value(value: &Value, fallback: ProductPrice) -> ProductPrice {
     ProductPrice {
-        basic: value.get("basic").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or(fallback.basic),
-        gold: value.get("gold").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or(fallback.gold),
-        platinum: value.get("platinum").and_then(number_from_value).map(normalize_non_negative_number).unwrap_or(fallback.platinum),
+        basic: value
+            .get("basic")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or(fallback.basic),
+        gold: value
+            .get("gold")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or(fallback.gold),
+        platinum: value
+            .get("platinum")
+            .and_then(number_from_value)
+            .map(normalize_non_negative_number)
+            .unwrap_or(fallback.platinum),
     }
 }
 
@@ -446,15 +480,14 @@ fn product_error(code: &str) -> Response {
         "INVALID_PAYMENT_TYPE" => "Tipe pembayaran tidak valid",
         _ => "Internal Server Error",
     };
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorResponse { message }),
-    )
-        .into_response()
+    (StatusCode::BAD_REQUEST, Json(ErrorResponse { message })).into_response()
 }
 
 pub(super) fn unavailable() -> Response {
-    status_message(StatusCode::SERVICE_UNAVAILABLE, "Layanan database belum tersedia")
+    status_message(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Layanan database belum tersedia",
+    )
 }
 
 /// SQL LIKE pattern equivalent of the legacy case-insensitive contains regex.
@@ -465,5 +498,3 @@ pub(super) fn like_pattern(value: &str) -> String {
         .replace('_', "\\_");
     format!("%{escaped}%")
 }
-
-

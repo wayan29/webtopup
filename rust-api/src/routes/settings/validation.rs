@@ -1,12 +1,9 @@
+use super::responses::{status_message, string_message};
 use axum::response::Response;
 use serde_json::{json, Map, Value};
-use super::responses::{status_message, string_message};
 use url::Url;
 
-use crate::services::managed_assets::{
-    ensure_managed_field_for_update, ManagedFieldFolderPolicy,
-};
-
+use crate::services::managed_assets::{ensure_managed_field_for_update, ManagedFieldFolderPolicy};
 
 fn validate_cross_field_settings(next_settings: &Map<String, Value>) -> Result<(), Response> {
     let min_deposit = next_settings
@@ -379,10 +376,8 @@ mod tests {
         )
         .is_ok());
         assert!(validate_setting_json_value_for_policy("turnstileSiteKey", &json!("")).is_ok());
-        assert!(validate_setting_json_value_for_policy(
-            "turnstileSiteKey",
-            &json!("bad key")
-        )
-        .is_err());
+        assert!(
+            validate_setting_json_value_for_policy("turnstileSiteKey", &json!("bad key")).is_err()
+        );
     }
 }

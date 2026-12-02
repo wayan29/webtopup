@@ -4,7 +4,10 @@ use sqlx::{PgPool, Row};
 pub(super) async fn deposit_settings(pool: &PgPool) -> Map<String, Value> {
     let mut settings = Map::from_iter([
         ("maintenanceMode".to_string(), json!(false)),
-        ("maintenanceMessage".to_string(), json!("Sistem sedang dalam pemeliharaan. Silakan coba beberapa saat lagi.")),
+        (
+            "maintenanceMessage".to_string(),
+            json!("Sistem sedang dalam pemeliharaan. Silakan coba beberapa saat lagi."),
+        ),
         ("minDeposit".to_string(), json!(10_000)),
         ("maxDeposit".to_string(), json!(10_000_000)),
         ("depositFee".to_string(), json!(0)),
@@ -12,17 +15,21 @@ pub(super) async fn deposit_settings(pool: &PgPool) -> Map<String, Value> {
     ]);
     let keys = settings.keys().cloned().collect::<Vec<_>>();
     if let Ok(rows) = sqlx::query("SELECT key,value FROM site_settings WHERE key=ANY($1)")
-        .bind(&keys).fetch_all(pool).await {
+        .bind(&keys)
+        .fetch_all(pool)
+        .await
+    {
         for row in rows {
             let key: String = row.get("key");
             if settings.contains_key(&key) {
-                if let Ok(value) = row.try_get::<Value, _>("value") { settings.insert(key, value); }
+                if let Ok(value) = row.try_get::<Value, _>("value") {
+                    settings.insert(key, value);
+                }
             }
         }
     }
     settings
 }
-
 
 pub(super) fn setting_bool(settings: &Map<String, Value>, key: &str, fallback: bool) -> bool {
     settings

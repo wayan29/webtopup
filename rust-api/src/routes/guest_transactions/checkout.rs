@@ -41,7 +41,9 @@ pub(super) struct GuestPaymentMethod {
 pub(super) async fn active_maintenance_message(pool: &sqlx::PgPool) -> Option<String> {
     let enabled: bool = sqlx::query_scalar("SELECT COALESCE((value #>> '{}')::boolean,false) FROM site_settings WHERE key='maintenanceMode'")
         .fetch_optional(pool).await.ok().flatten().unwrap_or(false);
-    if !enabled { return None; }
+    if !enabled {
+        return None;
+    }
     Some(sqlx::query_scalar::<_,String>("SELECT COALESCE(value #>> '{}','Sistem sedang dalam pemeliharaan. Silakan coba beberapa saat lagi.') FROM site_settings WHERE key='maintenanceMessage'")
         .fetch_optional(pool).await.ok().flatten().unwrap_or_else(||"Sistem sedang dalam pemeliharaan. Silakan coba beberapa saat lagi.".to_string()))
 }
@@ -69,30 +71,59 @@ pub(super) async fn resolve_payment_category(
 ) -> Option<GuestPaymentCategory> {
     let id = payment_method.category_id?;
     sqlx::query("SELECT id,name,slug,status FROM payment_categories WHERE id=$1")
-        .bind(id).fetch_optional(pool).await.ok().flatten().map(|row| GuestPaymentCategory {
-            id: row.get("id"), name: row.get("name"), slug: row.get("slug"), status: row.get("status"),
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|row| GuestPaymentCategory {
+            id: row.get("id"),
+            name: row.get("name"),
+            slug: row.get("slug"),
+            status: row.get("status"),
         })
 }
 
 pub(super) fn is_bank_transfer_category(category: &GuestPaymentCategory) -> bool {
     let name = category.name.to_lowercase();
     let slug = category.slug.to_lowercase();
-    name.contains("bank") || name.contains("transfer") || slug.contains("bank") || slug.contains("transfer")
+    name.contains("bank")
+        || name.contains("transfer")
+        || slug.contains("bank")
+        || slug.contains("transfer")
 }
 
 pub(super) fn is_operational_now(start: &str, end: &str) -> bool {
-    let Some(start_minutes) = time_to_minutes(start) else { return false; };
-    let Some(end_minutes) = time_to_minutes(end) else { return false; };
-    if start_minutes == end_minutes { return true; }
+    let Some(start_minutes) = time_to_minutes(start) else {
+        return false;
+    };
+    let Some(end_minutes) = time_to_minutes(end) else {
+        return false;
+    };
+    if start_minutes == end_minutes {
+        return true;
+    }
     let now = Local::now();
     let current_minutes = i64::from(now.hour() * 60 + now.minute());
-    if start_minutes < end_minutes { current_minutes >= start_minutes && current_minutes <= end_minutes }
-    else { current_minutes >= start_minutes || current_minutes <= end_minutes }
+    if start_minutes < end_minutes {
+        current_minutes >= start_minutes && current_minutes <= end_minutes
+    } else {
+        current_minutes >= start_minutes || current_minutes <= end_minutes
+    }
 }
 
 pub(super) fn product_price_for_level(product: &GuestProductRow, level: &str) -> i64 {
-    let key = if matches!(level, "gold" | "platinum") { level } else { "basic" };
-    product.price.get(key).and_then(Value::as_i64).filter(|value| *value > 0).unwrap_or(0)
+    let key = if matches!(level, "gold" | "platinum") {
+        level
+    } else {
+        "basic"
+    };
+    product
+        .price
+        .get(key)
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0)
+        .unwrap_or(0)
 }
 
 pub(super) async fn product_purchase_issues(
@@ -100,18 +131,34 @@ pub(super) async fn product_purchase_issues(
     product: &GuestProductRow,
 ) -> Vec<String> {
     let mut issues = Vec::new();
-    if product.category_id.map(|id| async_status_false(pool, "categories", id)).is_some() {
+    if product
+        .category_id
+        .map(|id| async_status_false(pool, "categories", id))
+        .is_some()
+    {
         if let Some(id) = product.category_id {
-            if async_status_false(pool, "categories", id).await { issues.push("Kategori nonaktif".to_string()); }
+            if async_status_false(pool, "categories", id).await {
+                issues.push("Kategori nonaktif".to_string());
+            }
         }
-    } else if !product.category_name.trim().is_empty() && named_status_false(pool, "categories", &product.category_name).await {
+    } else if !product.category_name.trim().is_empty()
+        && named_status_false(pool, "categories", &product.category_name).await
+    {
         issues.push("Kategori nonaktif".to_string());
     }
-    let operator_inactive = if let Some(id) = product.operator_id { async_status_false(pool, "operators", id).await }
-        else { !product.operator_name.trim().is_empty() && named_status_false(pool, "operators", &product.operator_name).await };
-    if operator_inactive { issues.push("Operator nonaktif".to_string()); }
+    let operator_inactive = if let Some(id) = product.operator_id {
+        async_status_false(pool, "operators", id).await
+    } else {
+        !product.operator_name.trim().is_empty()
+            && named_status_false(pool, "operators", &product.operator_name).await
+    };
+    if operator_inactive {
+        issues.push("Operator nonaktif".to_string());
+    }
     if let Some(id) = product.product_type_id {
-        if async_status_false(pool, "product_types", id).await { issues.push("Jenis produk nonaktif".to_string()); }
+        if async_status_false(pool, "product_types", id).await {
+            issues.push("Jenis produk nonaktif".to_string());
+        }
     }
     issues
 }
@@ -122,7 +169,13 @@ async fn async_status_false(pool: &sqlx::PgPool, table: &str, id: Uuid) -> bool 
         "operators" => "SELECT status FROM operators WHERE id=$1",
         _ => "SELECT status FROM product_types WHERE id=$1",
     };
-    sqlx::query_scalar::<_, bool>(query).bind(id).fetch_optional(pool).await.ok().flatten() == Some(false)
+    sqlx::query_scalar::<_, bool>(query)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        == Some(false)
 }
 
 async fn named_status_false(pool: &sqlx::PgPool, table: &str, name: &str) -> bool {
@@ -130,7 +183,13 @@ async fn named_status_false(pool: &sqlx::PgPool, table: &str, name: &str) -> boo
         "categories" => "SELECT status FROM categories WHERE lower(name)=lower($1)",
         _ => "SELECT status FROM operators WHERE lower(name)=lower($1)",
     };
-    sqlx::query_scalar::<_, bool>(query).bind(name).fetch_optional(pool).await.ok().flatten() == Some(false)
+    sqlx::query_scalar::<_, bool>(query)
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        == Some(false)
 }
 
 pub(super) async fn preview_flash_sale_price(
@@ -183,31 +242,62 @@ pub(super) async fn generate_invoice_number(pool: &sqlx::PgPool) -> Result<Strin
     let separator = setting_string(pool, "invoiceSeparator", "").await;
     let random_type = setting_string(pool, "invoiceRandomType", "alphanumeric").await;
     let raw_length = setting_i64(pool, "invoiceRandomLength", 8).await;
-    let random_length = crate::services::identifier_integrity::safe_invoice_length(&random_type, raw_length);
+    let random_length =
+        crate::services::identifier_integrity::safe_invoice_length(&random_type, raw_length);
     let now = Local::now();
     let date_part = format_date_part(&date_format, now.day(), now.month(), now.year());
     let random = if random_type == "numeric" {
         let mut rng = rand::thread_rng();
-        (0..random_length).map(|_| rng.gen_range(0..=9).to_string()).collect::<String>()
+        (0..random_length)
+            .map(|_| rng.gen_range(0..=9).to_string())
+            .collect::<String>()
     } else {
-        rand::thread_rng().sample_iter(&Alphanumeric).take(random_length).map(char::from)
-            .map(|character| character.to_ascii_uppercase()).collect::<String>()
+        rand::thread_rng()
+            .sample_iter(&Alphanumeric)
+            .take(random_length)
+            .map(char::from)
+            .map(|character| character.to_ascii_uppercase())
+            .collect::<String>()
     };
-    Ok(vec![prefix, date_part, random].into_iter().filter(|value| !value.is_empty()).collect::<Vec<_>>().join(&separator))
+    Ok(vec![prefix, date_part, random]
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(&separator))
 }
 
 async fn setting_string(pool: &sqlx::PgPool, key: &str, fallback: &str) -> String {
     sqlx::query_scalar::<_, Value>("SELECT value FROM site_settings WHERE key=$1")
-        .bind(key).fetch_optional(pool).await.ok().flatten()
-        .map(|value| value.as_str().map(ToOwned::to_owned).unwrap_or_else(|| value.to_string()))
-        .map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| fallback.to_string())
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|value| {
+            value
+                .as_str()
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| value.to_string())
+        })
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 async fn setting_i64(pool: &sqlx::PgPool, key: &str, fallback: i64) -> i64 {
     sqlx::query_scalar::<_, Value>("SELECT value FROM site_settings WHERE key=$1")
-        .bind(key).fetch_optional(pool).await.ok().flatten()
-        .and_then(|value| value.as_i64().or_else(|| value.as_str().and_then(|raw| raw.parse().ok())))
-        .filter(|value| *value > 0).unwrap_or(fallback)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|raw| raw.parse().ok()))
+        })
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback)
 }
 
 fn time_to_minutes(value: &str) -> Option<i64> {

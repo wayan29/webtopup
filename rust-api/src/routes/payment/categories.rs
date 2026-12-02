@@ -27,7 +27,10 @@ use super::{
 };
 
 fn unavailable() -> Response {
-    status_message(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Database unavailable")
+    status_message(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "Database unavailable",
+    )
 }
 fn category_item(row: &sqlx::postgres::PgRow, stats: (i64, i64, i64)) -> PaymentCategoryItem {
     let id: Uuid = row.get("id");

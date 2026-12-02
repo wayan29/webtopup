@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
-use axum::{extract::State, response::IntoResponse, Json};
 use crate::state::AppState;
+use axum::{extract::State, response::IntoResponse, Json};
 
 use super::{
     mappers::{my_profile_from_sql, preferences_from_sql},
     responses::{internal_error, not_found, status_message},
     types::{
-        ChangeMyPasswordPayload, LoginActivityItem, LoginActivityResponse, MyPreferencesResponse, MyProfileResponse,
-        UpdateMyPreferencesPayload, UpdateMyPreferencesResponse, UpdateMyProfilePayload, UpdateMyProfileResponse,
+        ChangeMyPasswordPayload, LoginActivityItem, LoginActivityResponse, MyPreferencesResponse,
+        MyProfileResponse, UpdateMyPreferencesPayload, UpdateMyPreferencesResponse,
+        UpdateMyProfilePayload, UpdateMyProfileResponse,
     },
     validation::COMMON_PASSWORDS,
     validation::{
@@ -158,22 +159,63 @@ pub async fn change_me_password(
 ) -> axum::response::Response {
     let user = match crate::sql_auth::current(&headers, &state).await {
         Ok(user) if user.role == "member" => user,
-        Ok(_) => return status_message(axum::http::StatusCode::FORBIDDEN, "Hanya member yang dapat mengakses data ini"),
+        Ok(_) => {
+            return status_message(
+                axum::http::StatusCode::FORBIDDEN,
+                "Hanya member yang dapat mengakses data ini",
+            )
+        }
         Err(error) => return error.into_response(),
     };
     let current_password = payload.current_password.unwrap_or_default();
     let new_password = payload.new_password.unwrap_or_default();
     let confirm_password = payload.confirm_password.unwrap_or_default();
     if current_password.is_empty() || new_password.is_empty() || confirm_password.is_empty() {
-        return status_message(axum::http::StatusCode::BAD_REQUEST, "Semua field password wajib diisi");
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Semua field password wajib diisi",
+        );
     }
-    if !user.active { return status_message(axum::http::StatusCode::FORBIDDEN, "Akun tidak aktif"); }
-    if user.password_hash.is_empty() { return status_message(axum::http::StatusCode::BAD_REQUEST, "Akun ini belum memiliki password lokal"); }
-    if !crate::sql_auth::verify_password(current_password.clone(), user.password_hash.clone()).await { return status_message(axum::http::StatusCode::BAD_REQUEST, "Password saat ini tidak sesuai"); }
-    if new_password.len() < 12 { return status_message(axum::http::StatusCode::BAD_REQUEST, "Password baru minimal 12 karakter"); }
-    if COMMON_PASSWORDS.contains(&new_password.to_lowercase().as_str()) { return status_message(axum::http::StatusCode::BAD_REQUEST, "Password baru terlalu umum"); }
-    if new_password != confirm_password { return status_message(axum::http::StatusCode::BAD_REQUEST, "Konfirmasi password baru tidak cocok"); }
-    if new_password == current_password { return status_message(axum::http::StatusCode::BAD_REQUEST, "Password baru harus berbeda dari password saat ini"); }
+    if !user.active {
+        return status_message(axum::http::StatusCode::FORBIDDEN, "Akun tidak aktif");
+    }
+    if user.password_hash.is_empty() {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Akun ini belum memiliki password lokal",
+        );
+    }
+    if !crate::sql_auth::verify_password(current_password.clone(), user.password_hash.clone()).await
+    {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Password saat ini tidak sesuai",
+        );
+    }
+    if new_password.len() < 12 {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Password baru minimal 12 karakter",
+        );
+    }
+    if COMMON_PASSWORDS.contains(&new_password.to_lowercase().as_str()) {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Password baru terlalu umum",
+        );
+    }
+    if new_password != confirm_password {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Konfirmasi password baru tidak cocok",
+        );
+    }
+    if new_password == current_password {
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Password baru harus berbeda dari password saat ini",
+        );
+    }
     let hashed = match crate::sql_auth::hash_password(new_password).await {
         Ok(hash) => hash,
         Err(error) => return error.into_response(),
@@ -186,9 +228,10 @@ pub async fn change_me_password(
         .bind(hashed).bind(user.id).execute(&mut *tx).await.is_err() { return internal_error(); }
     if sqlx::query("UPDATE auth_sessions SET state='revoked',owns_slot=false WHERE user_id=$1 AND state IN ('active','locked')")
         .bind(user.id).execute(&mut *tx).await.is_err() { return internal_error(); }
-    if tx.commit().await.is_err() { return internal_error(); }
+    if tx.commit().await.is_err() {
+        return internal_error();
+    }
     Json(serde_json::json!({ "message": "Password berhasil diubah" })).into_response()
-
 }
 
 pub async fn me_login_activity(
@@ -197,7 +240,12 @@ pub async fn me_login_activity(
 ) -> axum::response::Response {
     let user = match crate::sql_auth::current(&headers, &state).await {
         Ok(user) if user.role == "member" => user,
-        Ok(_) => return status_message(axum::http::StatusCode::FORBIDDEN, "Hanya member yang dapat mengakses data ini"),
+        Ok(_) => {
+            return status_message(
+                axum::http::StatusCode::FORBIDDEN,
+                "Hanya member yang dapat mengakses data ini",
+            )
+        }
         Err(error) => return error.into_response(),
     };
     let rows = match sqlx::query("SELECT id,created_at,payload FROM audit_events WHERE actor=$1 AND action='login_success' ORDER BY created_at DESC,id DESC LIMIT 10")
@@ -206,10 +254,20 @@ pub async fn me_login_activity(
         Err(_) => return internal_error(),
     };
     use sqlx::Row;
-    let items = rows.into_iter().map(|row| {
-        use sqlx::Row;
-        LoginActivityItem { id: row.get::<i64,_>("id").to_string(), ip: None, user_agent: None, created_at: row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339() }
-    }).collect();
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            use sqlx::Row;
+            LoginActivityItem {
+                id: row.get::<i64, _>("id").to_string(),
+                ip: None,
+                user_agent: None,
+                created_at: row
+                    .get::<chrono::DateTime<chrono::Utc>, _>("created_at")
+                    .to_rfc3339(),
+            }
+        })
+        .collect();
     Json(LoginActivityResponse { items }).into_response()
 }
 
@@ -258,7 +316,10 @@ pub async fn update_me_preferences(
         has_changes = true;
     }
     if !has_changes {
-        return status_message(axum::http::StatusCode::BAD_REQUEST, "Tidak ada preferensi yang bisa disimpan");
+        return status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Tidak ada preferensi yang bisa disimpan",
+        );
     }
     if sqlx::query("UPDATE users SET preferences=$1,updated_at=now() WHERE id=$2")
         .bind(&preferences)
@@ -267,7 +328,10 @@ pub async fn update_me_preferences(
         .await
         .is_err()
     {
-        return status_message(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        return status_message(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+        );
     }
     Json(UpdateMyPreferencesResponse {
         message: "Preferensi berhasil diperbarui",

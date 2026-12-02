@@ -1,8 +1,8 @@
+use crate::services::idempotency::sha256_hex;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 use uuid::Uuid;
-use crate::services::idempotency::sha256_hex;
 
 use super::slider_types::{
     NormalizedSliderChanges, PublicSliderItem, SliderCreateRequest, SliderSnapshotItem,
@@ -69,16 +69,16 @@ impl SliderPolicyError {
             Self::InvalidLink => "Link slider tidak valid",
             Self::InvalidRevision => "expectedRevision harus bilangan bulat non-negatif",
             Self::EmptyChanges => "changes wajib berisi setidaknya satu field",
-            Self::InvalidOrder => "Urutan slider harus mencakup semua ID tepat sekali dengan sortOrder 0..n-1",
+            Self::InvalidOrder => {
+                "Urutan slider harus mencakup semua ID tepat sekali dengan sortOrder 0..n-1"
+            }
         }
     }
 }
 
 /// Validate a reorder payload independently of the authoritative current list.
 /// Callers must still compare IDs with every current/non-archived slider in the write transaction.
-pub fn validate_slider_order_entries(
-    entries: &[(Uuid, i64)],
-) -> Result<(), SliderPolicyError> {
+pub fn validate_slider_order_entries(entries: &[(Uuid, i64)]) -> Result<(), SliderPolicyError> {
     if entries.is_empty() {
         return Err(SliderPolicyError::InvalidOrder);
     }
@@ -104,7 +104,9 @@ pub fn normalize_slider_name(raw: &str) -> Result<String, SliderPolicyError> {
     if normalized.is_empty()
         || normalized.chars().count() > MAX_SLIDER_NAME_SCALARS
         || normalized.as_bytes().len() > MAX_SLIDER_NAME_BYTES
-        || normalized.chars().any(|character| character == '\0' || character.is_control())
+        || normalized
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
     {
         return Err(SliderPolicyError::InvalidName);
     }
@@ -113,8 +115,7 @@ pub fn normalize_slider_name(raw: &str) -> Result<String, SliderPolicyError> {
 
 pub fn normalize_slider_image(raw: &str) -> Result<String, SliderPolicyError> {
     let normalized = trim_nfc(raw);
-    if normalized.as_bytes().len() > MAX_SLIDER_IMAGE_BYTES
-        || !is_canonical_cover_path(&normalized)
+    if normalized.as_bytes().len() > MAX_SLIDER_IMAGE_BYTES || !is_canonical_cover_path(&normalized)
     {
         return Err(SliderPolicyError::InvalidImage);
     }
@@ -129,7 +130,9 @@ pub fn normalize_slider_link(raw: &str) -> Result<String, SliderPolicyError> {
 
     let normalized = trim_nfc(raw);
     if normalized.as_bytes().len() > MAX_SLIDER_LINK_BYTES
-        || normalized.chars().any(|character| character == '\0' || character.is_control())
+        || normalized
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
     {
         return Err(SliderPolicyError::InvalidLink);
     }
@@ -210,8 +213,7 @@ pub fn effective_requires_step_up(
         SliderAction::Update => {
             let was_public = before.is_some_and(SliderSnapshotItem::is_public);
             let becomes_public = after.is_some_and(SliderSnapshotItem::is_public);
-            (!was_public && becomes_public)
-                || (was_public && public_fields_changed(before, after))
+            (!was_public && becomes_public) || (was_public && public_fields_changed(before, after))
         }
         SliderAction::Archive => before.is_some_and(SliderSnapshotItem::is_public),
         SliderAction::Restore => false,
@@ -237,8 +239,18 @@ pub fn canonical_slider_claim_input(
     })
 }
 
-pub fn public_slider_from_fields(id: &str, name: &str, image: &str, link: &str) -> PublicSliderItem {
-    PublicSliderItem { id: id.to_string(), name: name.to_string(), image: image.to_string(), link: link.to_string() }
+pub fn public_slider_from_fields(
+    id: &str,
+    name: &str,
+    image: &str,
+    link: &str,
+) -> PublicSliderItem {
+    PublicSliderItem {
+        id: id.to_string(),
+        name: name.to_string(),
+        image: image.to_string(),
+        link: link.to_string(),
+    }
 }
 
 /// Digest helper kept beside the canonical input so every caller uses SHA-256 over the same JSON.
@@ -270,7 +282,9 @@ fn is_canonical_cover_path(value: &str) -> bool {
         || filename == "."
         || filename == ".."
         || filename.contains("..")
-        || filename.chars().any(|character| character == '\0' || character.is_control())
+        || filename
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
     {
         return false;
     }
@@ -282,9 +296,13 @@ fn is_canonical_cover_path(value: &str) -> bool {
     }
     stem.split_once('-').is_some_and(|(timestamp, random)| {
         !timestamp.is_empty()
-            && timestamp.chars().all(|character| character.is_ascii_digit())
+            && timestamp
+                .chars()
+                .all(|character| character.is_ascii_digit())
             && !random.is_empty()
-            && random.chars().all(|character| character.is_ascii_hexdigit())
+            && random
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
     })
 }
 
@@ -321,7 +339,9 @@ fn validate_internal_link(path: &str, query: Option<&str>, fragment: Option<&str
     if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
         return false;
     }
-    if path.chars().any(|character| character == '\0' || character.is_control())
+    if path
+        .chars()
+        .any(|character| character == '\0' || character.is_control())
         || query.is_some_and(query_has_unsafe_bytes)
         || fragment.is_some_and(fragment_has_unsafe_bytes)
     {
@@ -336,15 +356,19 @@ fn validate_internal_link(path: &str, query: Option<&str>, fragment: Option<&str
     if fragment.is_some_and(|value| value.contains('/')) {
         return false;
     }
-    if path.split('/').any(|segment| segment == "." || segment == "..") {
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
         return false;
     }
-    ![Some(path), query, fragment].into_iter().flatten().any(|value| {
-        let lowercase = value.to_ascii_lowercase();
-        lowercase.contains("%2f")
-            || lowercase.contains("%5c")
-            || lowercase.contains("%2e")
-    })
+    ![Some(path), query, fragment]
+        .into_iter()
+        .flatten()
+        .any(|value| {
+            let lowercase = value.to_ascii_lowercase();
+            lowercase.contains("%2f") || lowercase.contains("%5c") || lowercase.contains("%2e")
+        })
 }
 
 fn valid_percent_escapes(value: &str) -> bool {
@@ -414,9 +438,21 @@ mod tests {
     fn name_uses_trim_then_nfc_and_enforces_scalar_and_byte_bounds() {
         let normalized = normalize_slider_name("  Cafe\u{301}  ").unwrap();
         assert_eq!(normalized, "Café");
-        assert_eq!(normalize_slider_name(&"é".repeat(120)).unwrap().chars().count(), 120);
-        assert_eq!(normalize_slider_name(&"é".repeat(121)).unwrap_err().code(), "SLIDER_NAME_INVALID");
-        assert_eq!(normalize_slider_name("bad\nname").unwrap_err().code(), "SLIDER_NAME_INVALID");
+        assert_eq!(
+            normalize_slider_name(&"é".repeat(120))
+                .unwrap()
+                .chars()
+                .count(),
+            120
+        );
+        assert_eq!(
+            normalize_slider_name(&"é".repeat(121)).unwrap_err().code(),
+            "SLIDER_NAME_INVALID"
+        );
+        assert_eq!(
+            normalize_slider_name("bad\nname").unwrap_err().code(),
+            "SLIDER_NAME_INVALID"
+        );
     }
 
     #[test]
@@ -428,7 +464,10 @@ mod tests {
             "/uploads/covers/%2e%2e.png",
             "/uploads/covers/x.webp?raw=1",
         ] {
-            assert_eq!(normalize_slider_image(bad).unwrap_err().code(), "SLIDER_IMAGE_INVALID");
+            assert_eq!(
+                normalize_slider_image(bad).unwrap_err().code(),
+                "SLIDER_IMAGE_INVALID"
+            );
         }
         assert_eq!(
             normalize_slider_image("/uploads/covers/1710000000000-deadbeef.webp").unwrap(),
@@ -439,8 +478,14 @@ mod tests {
     #[test]
     fn links_accept_internal_or_https_and_normalize_authoritatively() {
         assert_eq!(normalize_slider_link("").unwrap(), "");
-        assert_eq!(normalize_slider_link("/promo?a=1&a=2#x").unwrap(), "/promo?a=1&a=2#x");
-        assert_eq!(normalize_slider_link("HTTPS://EXAMPLE.COM:443").unwrap(), "https://example.com/");
+        assert_eq!(
+            normalize_slider_link("/promo?a=1&a=2#x").unwrap(),
+            "/promo?a=1&a=2#x"
+        );
+        assert_eq!(
+            normalize_slider_link("HTTPS://EXAMPLE.COM:443").unwrap(),
+            "https://example.com/"
+        );
         for bad in [
             "http://example.com",
             "https://u:p@example.com",
@@ -449,26 +494,29 @@ mod tests {
             "/%2fadmin",
             "javascript:alert(1)",
         ] {
-            assert_eq!(normalize_slider_link(bad).unwrap_err().code(), "SLIDER_LINK_INVALID");
+            assert_eq!(
+                normalize_slider_link(bad).unwrap_err().code(),
+                "SLIDER_LINK_INVALID"
+            );
         }
     }
 
     #[test]
     fn internal_links_nfc_normalize_path_but_preserve_query_and_fragment_bytes() {
         let decomposed = format!("e{}", char::from_u32(0x301).unwrap());
-        let raw = format!(
-            "  /caf{decomposed}?label={decomposed}&label=%20#section-{decomposed}%20  "
-        );
-        let expected = format!(
-            "/café?label={decomposed}&label=%20#section-{decomposed}%20"
-        );
+        let raw =
+            format!("  /caf{decomposed}?label={decomposed}&label=%20#section-{decomposed}%20  ");
+        let expected = format!("/café?label={decomposed}&label=%20#section-{decomposed}%20");
         assert_eq!(normalize_slider_link(&raw).unwrap(), expected);
     }
 
     #[test]
     fn revision_and_body_policy_are_bounded() {
         assert_eq!(MAX_SLIDER_JSON_BYTES, 64 * 1024);
-        assert_eq!(normalize_slider_name("\u{0}").unwrap_err().code(), "SLIDER_NAME_INVALID");
+        assert_eq!(
+            normalize_slider_name("\u{0}").unwrap_err().code(),
+            "SLIDER_NAME_INVALID"
+        );
         let error = normalize_create(SliderCreateRequest {
             expected_revision: -1,
             slider: super::super::slider_types::SliderCreateFields {
@@ -486,28 +534,113 @@ mod tests {
     fn sensitivity_truth_table_uses_effective_public_state() {
         let draft = snapshot(false);
         let mut public = snapshot(true);
-        assert!(effective_requires_step_up(SliderAction::Create, None, Some(&public), &[], &[]));
-        assert!(!effective_requires_step_up(SliderAction::Restore, None, Some(&draft), &[], &[]));
-        assert!(effective_requires_step_up(SliderAction::Archive, Some(&public), None, &[], &[]));
-        assert!(!effective_requires_step_up(SliderAction::Update, Some(&draft), Some(&draft), &[], &[]));
+        assert!(effective_requires_step_up(
+            SliderAction::Create,
+            None,
+            Some(&public),
+            &[],
+            &[]
+        ));
+        assert!(!effective_requires_step_up(
+            SliderAction::Restore,
+            None,
+            Some(&draft),
+            &[],
+            &[]
+        ));
+        assert!(effective_requires_step_up(
+            SliderAction::Archive,
+            Some(&public),
+            None,
+            &[],
+            &[]
+        ));
+        assert!(!effective_requires_step_up(
+            SliderAction::Update,
+            Some(&draft),
+            Some(&draft),
+            &[],
+            &[]
+        ));
         public.name = "Changed".into();
-        assert!(effective_requires_step_up(SliderAction::Update, Some(&snapshot(true)), Some(&public), &[], &[]));
-        assert!(effective_requires_step_up(SliderAction::Reorder, None, None, &[Uuid::new_v4()], &[Uuid::new_v4()]));
+        assert!(effective_requires_step_up(
+            SliderAction::Update,
+            Some(&snapshot(true)),
+            Some(&public),
+            &[],
+            &[]
+        ));
+        assert!(effective_requires_step_up(
+            SliderAction::Reorder,
+            None,
+            None,
+            &[Uuid::new_v4()],
+            &[Uuid::new_v4()]
+        ));
     }
 
     #[test]
     fn canonical_claim_input_binds_every_security_relevant_dimension() {
         let operator = Uuid::new_v4();
         let target = Uuid::new_v4();
-        let base = canonical_slider_claim_input("slider-revision-v1", operator, SliderAction::Update, Some(target), 7, &json!({"name":"Promo"}));
+        let base = canonical_slider_claim_input(
+            "slider-revision-v1",
+            operator,
+            SliderAction::Update,
+            Some(target),
+            7,
+            &json!({"name":"Promo"}),
+        );
         let digest = canonical_slider_claim_digest(&base);
         let variants = [
-            canonical_slider_claim_input("slider-revision-v2", operator, SliderAction::Update, Some(target), 7, &json!({"name":"Promo"})),
-            canonical_slider_claim_input("slider-revision-v1", Uuid::new_v4(), SliderAction::Update, Some(target), 7, &json!({"name":"Promo"})),
-            canonical_slider_claim_input("slider-revision-v1", operator, SliderAction::Archive, Some(target), 7, &json!({"name":"Promo"})),
-            canonical_slider_claim_input("slider-revision-v1", operator, SliderAction::Update, None, 7, &json!({"name":"Promo"})),
-            canonical_slider_claim_input("slider-revision-v1", operator, SliderAction::Update, Some(target), 8, &json!({"name":"Promo"})),
-            canonical_slider_claim_input("slider-revision-v1", operator, SliderAction::Update, Some(target), 7, &json!({"name":"Other"})),
+            canonical_slider_claim_input(
+                "slider-revision-v2",
+                operator,
+                SliderAction::Update,
+                Some(target),
+                7,
+                &json!({"name":"Promo"}),
+            ),
+            canonical_slider_claim_input(
+                "slider-revision-v1",
+                Uuid::new_v4(),
+                SliderAction::Update,
+                Some(target),
+                7,
+                &json!({"name":"Promo"}),
+            ),
+            canonical_slider_claim_input(
+                "slider-revision-v1",
+                operator,
+                SliderAction::Archive,
+                Some(target),
+                7,
+                &json!({"name":"Promo"}),
+            ),
+            canonical_slider_claim_input(
+                "slider-revision-v1",
+                operator,
+                SliderAction::Update,
+                None,
+                7,
+                &json!({"name":"Promo"}),
+            ),
+            canonical_slider_claim_input(
+                "slider-revision-v1",
+                operator,
+                SliderAction::Update,
+                Some(target),
+                8,
+                &json!({"name":"Promo"}),
+            ),
+            canonical_slider_claim_input(
+                "slider-revision-v1",
+                operator,
+                SliderAction::Update,
+                Some(target),
+                7,
+                &json!({"name":"Other"}),
+            ),
         ];
         for variant in variants {
             assert_ne!(digest, canonical_slider_claim_digest(&variant));

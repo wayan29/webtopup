@@ -1,7 +1,9 @@
 use chrono::{DateTime as ChronoDateTime, Utc};
 use sqlx::{postgres::PgRow, Row};
 
-use super::types::{AdminDepositItem, MemberDepositItem, MemberUserBrief, PaymentMethodBrief, UserBrief};
+use super::types::{
+    AdminDepositItem, MemberDepositItem, MemberUserBrief, PaymentMethodBrief, UserBrief,
+};
 
 fn row_date(row: &PgRow, key: &str) -> Option<String> {
     row.try_get::<Option<ChronoDateTime<Utc>>, _>(key)
@@ -27,9 +29,20 @@ pub(super) fn admin_deposit_item_from_row(row: &PgRow) -> AdminDepositItem {
         }
         UserBrief {
             id,
-            name: row.try_get::<Option<String>, _>(name_column.as_str()).ok().flatten().unwrap_or_default(),
-            email: row.try_get::<Option<String>, _>(email_column.as_str()).ok().flatten().unwrap_or_default(),
-            role: row.try_get::<Option<String>, _>(role_column.as_str()).ok().flatten(),
+            name: row
+                .try_get::<Option<String>, _>(name_column.as_str())
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            email: row
+                .try_get::<Option<String>, _>(email_column.as_str())
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            role: row
+                .try_get::<Option<String>, _>(role_column.as_str())
+                .ok()
+                .flatten(),
         }
     };
     let payment_method = row
@@ -38,25 +51,56 @@ pub(super) fn admin_deposit_item_from_row(row: &PgRow) -> AdminDepositItem {
         .flatten()
         .map(|id| PaymentMethodBrief {
             id: id.to_string(),
-            name: row.try_get::<Option<String>, _>("payment_method_name").ok().flatten().unwrap_or_default(),
-            account_number: row.try_get::<Option<String>, _>("payment_method_account_number").ok().flatten().unwrap_or_default(),
-            account_name: row.try_get::<Option<String>, _>("payment_method_account_name").ok().flatten().unwrap_or_default(),
+            name: row
+                .try_get::<Option<String>, _>("payment_method_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            account_number: row
+                .try_get::<Option<String>, _>("payment_method_account_number")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            account_name: row
+                .try_get::<Option<String>, _>("payment_method_account_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         })
         .unwrap_or_default();
     AdminDepositItem {
-        id: row.try_get::<uuid::Uuid, _>("id").map(|id| id.to_string()).unwrap_or_default(),
+        id: row
+            .try_get::<uuid::Uuid, _>("id")
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
         amount: row.try_get("amount").unwrap_or_default(),
         unique_code: row.try_get("unique_code").unwrap_or_default(),
         admin_fee: row.try_get("admin_fee").unwrap_or_default(),
-        total_amount: row.try_get::<Option<i64>, _>("total_amount").ok().flatten().unwrap_or_default(),
-        net_amount: row.try_get::<Option<i64>, _>("net_amount").ok().flatten().unwrap_or_default(),
+        total_amount: row
+            .try_get::<Option<i64>, _>("total_amount")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        net_amount: row
+            .try_get::<Option<i64>, _>("net_amount")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         status: row.try_get("status").unwrap_or_default(),
         created_at: row_date(row, "created_at").unwrap_or_default(),
         updated_at: row_date(row, "updated_at").unwrap_or_default(),
         assigned_at: row_date(row, "assigned_at"),
         processed_at: row_date(row, "processed_at"),
-        processing_note: row.try_get::<Option<String>, _>("processing_note").ok().flatten().unwrap_or_default(),
-        invoice_code: row.try_get::<Option<String>, _>("invoice_code").ok().flatten().unwrap_or_default(),
+        processing_note: row
+            .try_get::<Option<String>, _>("processing_note")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        invoice_code: row
+            .try_get::<Option<String>, _>("invoice_code")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         user: brief("user"),
         payment_method,
         assigned_to: brief("assigned_to"),
@@ -86,19 +130,43 @@ pub(super) fn member_deposit_item_from_row(row: &PgRow) -> MemberDepositItem {
         id,
         user: MemberUserBrief {
             id: user_id,
-            email: row.try_get::<Option<String>, _>("user_email").ok().flatten().unwrap_or_default(),
-            name: row.try_get::<Option<String>, _>("user_name").ok().flatten().unwrap_or_default(),
+            email: row
+                .try_get::<Option<String>, _>("user_email")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            name: row
+                .try_get::<Option<String>, _>("user_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         },
         amount: row.try_get("amount").unwrap_or_default(),
         unique_code: row.try_get("unique_code").unwrap_or_default(),
         admin_fee_before_total: None,
         admin_fee_after_version: None,
-        total_amount: row.try_get::<Option<i64>, _>("total_amount").ok().flatten().unwrap_or_default(),
+        total_amount: row
+            .try_get::<Option<i64>, _>("total_amount")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         payment_method: PaymentMethodBrief {
             id: payment_method_id,
-            name: row.try_get::<Option<String>, _>("payment_method_name").ok().flatten().unwrap_or_default(),
-            account_number: row.try_get::<Option<String>, _>("payment_method_account_number").ok().flatten().unwrap_or_default(),
-            account_name: row.try_get::<Option<String>, _>("payment_method_account_name").ok().flatten().unwrap_or_default(),
+            name: row
+                .try_get::<Option<String>, _>("payment_method_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            account_number: row
+                .try_get::<Option<String>, _>("payment_method_account_number")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            account_name: row
+                .try_get::<Option<String>, _>("payment_method_account_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         },
         status: row.try_get("status").unwrap_or_default(),
         proof: row.try_get("proof").unwrap_or_default(),

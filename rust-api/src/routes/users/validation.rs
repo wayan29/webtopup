@@ -173,9 +173,21 @@ mod staff_credential_tests {
 
     #[test]
     fn profile_requires_a_name_and_a_wellformed_email() {
-        assert_eq!(validate_staff_profile("   ", "a@b.co"), Err(StaffCredentialError::NameRequired));
-        assert_eq!(validate_staff_profile("Owner", "  "), Err(StaffCredentialError::EmailRequired));
-        for bad in ["no-at-sign", "@example.com", "owner@nodot", "owner@.com", "owner@com."] {
+        assert_eq!(
+            validate_staff_profile("   ", "a@b.co"),
+            Err(StaffCredentialError::NameRequired)
+        );
+        assert_eq!(
+            validate_staff_profile("Owner", "  "),
+            Err(StaffCredentialError::EmailRequired)
+        );
+        for bad in [
+            "no-at-sign",
+            "@example.com",
+            "owner@nodot",
+            "owner@.com",
+            "owner@com.",
+        ] {
             assert_eq!(
                 validate_staff_profile("Owner", bad),
                 Err(StaffCredentialError::EmailInvalid),
@@ -202,7 +214,10 @@ mod staff_credential_tests {
             validate_staff_password("same-secret-1", "same-secret-1", "same-secret-1"),
             Err(StaffCredentialError::PasswordUnchanged)
         );
-        assert_eq!(validate_staff_password("old-secret-1", "new-secret-12", "new-secret-12"), Ok(()));
+        assert_eq!(
+            validate_staff_password("old-secret-1", "new-secret-12", "new-secret-12"),
+            Ok(())
+        );
     }
 
     #[test]
@@ -224,13 +239,19 @@ mod staff_credential_tests {
         // The list matches whole strings only; it is not a substring blocklist.
         let padded = "password123-extra";
         assert!(padded.len() >= 12);
-        assert_eq!(validate_staff_password("old-secret-1", padded, padded), Ok(()));
+        assert_eq!(
+            validate_staff_password("old-secret-1", padded, padded),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_twelve_character_password_is_accepted_at_the_boundary() {
         let twelve = "abcdefghijkl";
         assert_eq!(twelve.len(), 12);
-        assert_eq!(validate_staff_password("old-secret-1", twelve, twelve), Ok(()));
+        assert_eq!(
+            validate_staff_password("old-secret-1", twelve, twelve),
+            Ok(())
+        );
     }
 }

@@ -193,17 +193,16 @@ pub async fn delete_product(
         Ok(tx) => tx,
         Err(_) => return internal_error(),
     };
-    let existing = match sqlx::query_as::<_, (bool,)>(
-        "SELECT status FROM products WHERE id=$1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(Some(row)) => row.0,
-        Ok(None) => return status_message(StatusCode::NOT_FOUND, "Product not found"),
-        Err(_) => return internal_error(),
-    };
+    let existing =
+        match sqlx::query_as::<_, (bool,)>("SELECT status FROM products WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(Some(row)) => row.0,
+            Ok(None) => return status_message(StatusCode::NOT_FOUND, "Product not found"),
+            Err(_) => return internal_error(),
+        };
     if !existing {
         if sqlx::query("DELETE FROM products WHERE id=$1")
             .bind(id)

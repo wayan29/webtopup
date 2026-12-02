@@ -77,7 +77,7 @@ pub(super) struct GuestTransactionsMeta {
     pub(super) total_pages: i64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub(super) struct GuestTransactionsSummary {
     pub(super) total: i64,
     #[serde(rename = "amountTotal")]
@@ -244,7 +244,6 @@ pub(super) struct PaymentMethodCheckBrief {
     #[serde(rename = "accountName", skip_serializing_if = "Option::is_none")]
     pub(super) account_name: Option<String>,
 }
-
 
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

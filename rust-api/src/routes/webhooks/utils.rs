@@ -1,4 +1,3 @@
-
 pub fn has_whitelist(value: &str) -> bool {
     value
         .split(',')
@@ -24,4 +23,3 @@ pub fn protection_mode(has_signature: bool, has_whitelist: bool) -> &'static str
         "unprotected"
     }
 }
-

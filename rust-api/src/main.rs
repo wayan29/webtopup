@@ -1,14 +1,14 @@
+#[path = "postgres_auth.rs"]
+mod postgres_auth;
 mod routes;
 mod security;
 mod services;
+mod sql_auth;
 mod state;
 mod telemetry;
 mod utils;
 #[path = "wallet_store.rs"]
 mod wallet_store;
-#[path = "postgres_auth.rs"]
-mod postgres_auth;
-mod sql_auth;
 
 use std::{env, net::SocketAddr, sync::Arc};
 
@@ -43,13 +43,15 @@ async fn main() -> anyhow::Result<()> {
         &routes::uploads::upload_root(),
     )
     .await
-    .map_err(|error| anyhow::anyhow!("managed asset journal recovery failed before listener readiness: {error:?}"))?;
-    let readiness = crate::services::slider_readiness::probe(
-        &state.pg_pool,
-        &routes::uploads::upload_root(),
-    )
-    .await
-    .context("PostgreSQL slider readiness probe failed before listener readiness")?;
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "managed asset journal recovery failed before listener readiness: {error:?}"
+        )
+    })?;
+    let readiness =
+        crate::services::slider_readiness::probe(&state.pg_pool, &routes::uploads::upload_root())
+            .await
+            .context("PostgreSQL slider readiness probe failed before listener readiness")?;
     Arc::get_mut(&mut state)
         .expect("application state has not been shared before readiness")
         .slider_mutation_readiness = readiness;
@@ -75,12 +77,18 @@ async fn verify_sql_schema(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     const EXPECTED_MIGRATIONS: i64 = 49;
     const EXPECTED_HEAD: &str = "0058_giveaway_campaigns.sql";
     use sqlx::Row;
-    let row = sqlx::query("SELECT count(*)::BIGINT AS applied, max(version) AS head FROM schema_migrations")
-        .fetch_one(pool)
-        .await
-        .context("PostgreSQL migration ledger unavailable before listener readiness")?;
-    let applied: i64 = row.try_get("applied").context("PostgreSQL migration count missing")?;
-    let head: Option<String> = row.try_get("head").context("PostgreSQL migration head missing")?;
+    let row = sqlx::query(
+        "SELECT count(*)::BIGINT AS applied, max(version) AS head FROM schema_migrations",
+    )
+    .fetch_one(pool)
+    .await
+    .context("PostgreSQL migration ledger unavailable before listener readiness")?;
+    let applied: i64 = row
+        .try_get("applied")
+        .context("PostgreSQL migration count missing")?;
+    let head: Option<String> = row
+        .try_get("head")
+        .context("PostgreSQL migration head missing")?;
     if applied != EXPECTED_MIGRATIONS || head.as_deref() != Some(EXPECTED_HEAD) {
         anyhow::bail!("PostgreSQL schema is not at the application migration head");
     }

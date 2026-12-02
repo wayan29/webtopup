@@ -20,4 +20,3 @@ pub(super) fn status_message(status: axum::http::StatusCode, message: &'static s
 pub(super) fn string_message(status: axum::http::StatusCode, message: String) -> Response {
     (status, Json(serde_json::json!({ "message": message }))).into_response()
 }
-

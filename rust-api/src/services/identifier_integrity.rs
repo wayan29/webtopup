@@ -1,9 +1,9 @@
 //! Identifier policy helpers shared by live SQL routes (invoice length + reference date formats).
 
-pub const REF_ID_DATE_FORMATS: &[&str] =
-    &["DDMMYYYY", "YYYYMMDD", "MMDDYYYY", "DDMMYY", "YYMMDD"];
-pub const INVOICE_DATE_FORMATS: &[&str] =
-    &["DDMMYYYY", "YYYYMMDD", "MMDDYYYY", "DDMMYY", "YYMMDD", "NONE"];
+pub const REF_ID_DATE_FORMATS: &[&str] = &["DDMMYYYY", "YYYYMMDD", "MMDDYYYY", "DDMMYY", "YYMMDD"];
+pub const INVOICE_DATE_FORMATS: &[&str] = &[
+    "DDMMYYYY", "YYYYMMDD", "MMDDYYYY", "DDMMYY", "YYMMDD", "NONE",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvoicePolicyError {

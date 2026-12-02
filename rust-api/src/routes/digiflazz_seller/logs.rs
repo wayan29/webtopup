@@ -18,14 +18,23 @@ pub async fn logs(headers: axum::http::HeaderMap, State(state): State<Arc<AppSta
         Ok(rows) => rows,
         Err(_) => return super::internal_error(),
     };
-    Json(rows.into_iter().map(|row| SellerLogItem {
-        id: row.try_get("id").unwrap_or_default(),
-        timestamp: row.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").map(|value| value.to_rfc3339()).unwrap_or_default(),
-        event: row.try_get::<String, _>("event").unwrap_or_else(|_| "digiflazz_seller".to_string()),
-        ref_id: row.try_get("reference_id").unwrap_or_default(),
-        status: row.try_get("status").unwrap_or_default(),
-        message: row.try_get("message").unwrap_or_default(),
-        delivered: row.try_get("verified").unwrap_or(false),
-    }).collect::<Vec<_>>()).into_response()
+    Json(
+        rows.into_iter()
+            .map(|row| SellerLogItem {
+                id: row.try_get("id").unwrap_or_default(),
+                timestamp: row
+                    .try_get::<chrono::DateTime<chrono::Utc>, _>("created_at")
+                    .map(|value| value.to_rfc3339())
+                    .unwrap_or_default(),
+                event: row
+                    .try_get::<String, _>("event")
+                    .unwrap_or_else(|_| "digiflazz_seller".to_string()),
+                ref_id: row.try_get("reference_id").unwrap_or_default(),
+                status: row.try_get("status").unwrap_or_default(),
+                message: row.try_get("message").unwrap_or_default(),
+                delivered: row.try_get("verified").unwrap_or(false),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
 }
-

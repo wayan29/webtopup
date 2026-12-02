@@ -24,7 +24,10 @@ use super::{
 };
 
 fn unavailable() -> Response {
-    status_message(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Database unavailable")
+    status_message(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "Database unavailable",
+    )
 }
 fn method_uuid(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value).ok()
@@ -90,8 +93,19 @@ pub async fn method_create(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let actor = match require_sql_user(&headers, &state).await { Ok(actor) => actor, Err(response) => return response };
-    if let Err(error) = verify_step_up(&headers, &state, &actor, "integrations.credentials", Utc::now()) { return error.into_response(); }
+    let actor = match require_sql_user(&headers, &state).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if let Err(error) = verify_step_up(
+        &headers,
+        &state,
+        &actor,
+        "integrations.credentials",
+        Utc::now(),
+    ) {
+        return error.into_response();
+    }
     let row=match sqlx::query("INSERT INTO payment_methods(name,category_id,account_number,account_name,icon,min_amount,max_amount,admin_fee,admin_percent,operational_start,operational_end,use_unique_code,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id")
         .bind(&payload.name).bind(payload.category).bind(&payload.account_number).bind(&payload.account_name).bind(&payload.icon).bind(payload.min_amount).bind(payload.max_amount).bind(payload.admin_fee).bind(payload.admin_percent).bind(&payload.operational_start).bind(&payload.operational_end).bind(payload.use_unique_code).bind(&payload.status).fetch_one(pool).await{Ok(r)=>r,Err(_)=>return status_message(axum::http::StatusCode::INTERNAL_SERVER_ERROR,"Internal Server Error")};
     let id: Uuid = row.get("id");
@@ -139,8 +153,19 @@ pub async fn method_update(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let actor = match require_sql_user(&headers, &state).await { Ok(actor) => actor, Err(response) => return response };
-    if let Err(error) = verify_step_up(&headers, &state, &actor, "integrations.credentials", Utc::now()) { return error.into_response(); }
+    let actor = match require_sql_user(&headers, &state).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if let Err(error) = verify_step_up(
+        &headers,
+        &state,
+        &actor,
+        "integrations.credentials",
+        Utc::now(),
+    ) {
+        return error.into_response();
+    }
     if sqlx::query("UPDATE payment_methods SET name=$2,category_id=$3,account_number=$4,account_name=$5,icon=$6,min_amount=$7,max_amount=$8,admin_fee=$9,admin_percent=$10,operational_start=$11,operational_end=$12,use_unique_code=$13,status=$14,updated_at=now() WHERE id=$1").bind(id).bind(payload.name).bind(payload.category).bind(payload.account_number).bind(payload.account_name).bind(payload.icon).bind(payload.min_amount).bind(payload.max_amount).bind(payload.admin_fee).bind(payload.admin_percent).bind(payload.operational_start).bind(payload.operational_end).bind(payload.use_unique_code).bind(payload.status).execute(pool).await.is_err(){return status_message(axum::http::StatusCode::INTERNAL_SERVER_ERROR,"Internal Server Error");}
     let method = match fetch_method(pool, id).await {
         Ok(Some(r)) => row_method(&r),
@@ -161,8 +186,19 @@ pub async fn method_delete(
     if let Err(response) = require_sql_permission(&headers, &state, "managePayment").await {
         return response;
     }
-    let actor = match require_sql_user(&headers, &state).await { Ok(actor) => actor, Err(response) => return response };
-    if let Err(error) = verify_step_up(&headers, &state, &actor, "integrations.credentials", Utc::now()) { return error.into_response(); }
+    let actor = match require_sql_user(&headers, &state).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if let Err(error) = verify_step_up(
+        &headers,
+        &state,
+        &actor,
+        "integrations.credentials",
+        Utc::now(),
+    ) {
+        return error.into_response();
+    }
     let pool = &state.pg_pool;
     let Some(id) = method_uuid(&id) else {
         return status_message(

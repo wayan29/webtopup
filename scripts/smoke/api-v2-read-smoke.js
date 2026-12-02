@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+const { createHmac } = require('node:crypto');
 const { acquireSmokeLock } = require('./lib/smoke-lock');
 const { createSmokeReporter } = require('./lib/smoke-report');
 
@@ -21,7 +22,7 @@ const checks = [
   { name: 'ping', path: '/api/v2/ping', shape: 'object' },
   { name: 'auth me', path: '/api/v2/auth/me', shape: 'object' },
   { name: 'auth 2fa status', path: '/api/v2/auth/2fa/status', shape: 'object' },
-  { name: 'api key', path: '/api/v2/api/key', shape: 'object' },
+  { name: 'api key staff boundary', path: '/api/v2/api/key', shape: 'object', expectedStatus: 403 },
   { name: 'my profile member-only boundary', path: '/api/v2/users/me/profile', shape: 'object', expectedStatus: 403 },
   { name: 'my preferences', path: '/api/v2/users/me/preferences', shape: 'object' },
   {
@@ -168,7 +169,7 @@ const negativeChecks = [
     name: 'direct rust admin transactions proxy rejection',
     baseUrl: rustBaseUrl,
     path: '/v2/transactions/admin?limit=1',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust admin deposits proxy rejection',
@@ -180,7 +181,7 @@ const negativeChecks = [
     name: 'direct rust admin users proxy rejection',
     baseUrl: rustBaseUrl,
     path: '/v2/users/admin/list?limit=1',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust admin teams proxy rejection',
@@ -232,6 +233,7 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
+    signWebhook: true,
   },
   {
     name: 'tokovoucher webhook empty payload boundary',
@@ -241,6 +243,7 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
+    signWebhook: true,
   },
   {
     name: 'direct rust digiflazz balance proxy rejection',
@@ -434,7 +437,7 @@ async function runSliderFreshnessChecks(failures) {
     }
     const etag = first.response.headers.get('etag');
     const cacheControl = first.response.headers.get('cache-control') || '';
-    if (!etag || !/^\"sliders-\\d+\"$/.test(etag)) {
+    if (!etag || !/^"sliders-\d+"$/.test(etag)) {
       throw new Error(`expected strong slider ETag, got ${etag || 'missing'}`);
     }
     if (!cacheControl.toLowerCase().includes('no-cache')) {
@@ -627,7 +630,7 @@ async function runDynamicOpenApiChecks(token, failures) {
       { name: 'open api transactions', path: '/api/v2/api/transactions?limit=2', shape: 'object' },
       {
         name: 'open api transaction check not found boundary',
-        path: '/api/v2/api/transaction/check?trx_id=000000000000000000000000',
+        path: '/api/v2/api/transaction/check?trx_id=00000000-0000-0000-0000-000000000000',
         shape: 'object',
         expectedStatus: 404,
       },
@@ -635,10 +638,13 @@ async function runDynamicOpenApiChecks(token, failures) {
 
     for (const check of openApiChecks) {
       try {
-        const signature = sign();
-        const joiner = check.path.includes('?') ? '&' : '?';
-        const signedPath = `${check.path}${joiner}member_id=${encodeURIComponent(memberId)}&api_key=${encodeURIComponent(apiKey)}&signature=${encodeURIComponent(signature)}`;
-        const { response, body } = await request(signedPath);
+        const { response, body } = await request(check.path, {
+          headers: {
+            'x-open-api-member_id': memberId,
+            'x-open-api-api_key': apiKey,
+            'x-open-api-signature': sign(),
+          },
+        });
         const expectedStatus = check.expectedStatus || 200;
         if (response.status !== expectedStatus) {
           throw new Error(`expected HTTP ${expectedStatus}, got ${response.status}: ${body?.message || JSON.stringify(body)}`);
@@ -703,6 +709,8 @@ async function main() {
   try {
     const memberToken = await loginWithCredentials(memberEmail, memberPassword, 'member');
     for (const check of [
+      { name: 'api key as member', path: '/api/v2/api/key', shape: 'object' },
+      { name: 'balance history as member', path: '/api/v2/users/me/balance-history', shape: 'object' },
       { name: 'member transactions as member', path: '/api/v2/transactions', shape: 'array' },
       { name: 'member deposits as member', path: '/api/v2/deposits', shape: 'array' },
     ]) {
@@ -756,10 +764,15 @@ async function main() {
 
   for (const check of activeNegativeChecks) {
     try {
+      const headers = { ...check.headers };
+      if (check.signWebhook && process.env.WEBHOOK_SHARED_SECRET) {
+        const signature = createHmac('sha1', process.env.WEBHOOK_SHARED_SECRET).update(check.body).digest('hex');
+        headers['x-hub-signature'] = `sha1=${signature}`;
+      }
       const { response, body } = await request(check.path, {
         baseUrl: check.baseUrl,
         method: check.method,
-        headers: check.headers,
+        headers,
         body: check.body,
       });
       if (response.status !== check.expectedStatus) {
@@ -790,6 +803,8 @@ async function main() {
 }
 
 main().catch((error) => {
+  reporter.record('failed', 'smoke startup or execution', { message: error.message });
+  reporter.write({ passed: passedChecks, skipped: skippedChecks, failed: 1 });
   console.error(error.message || error);
   process.exit(1);
 });

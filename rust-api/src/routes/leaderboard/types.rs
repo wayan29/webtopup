@@ -65,4 +65,3 @@ pub struct LeaderboardMeta {
     #[serde(rename = "generatedAt")]
     pub generated_at: String,
 }
-

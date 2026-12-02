@@ -91,7 +91,14 @@ mod tests {
     #[test]
     fn zero_cost_stays_zero() {
         let prices = sell_prices_from_cost(0, MembershipMargins::default());
-        assert_eq!(prices, SellPrices { basic: 0, gold: 0, platinum: 0 });
+        assert_eq!(
+            prices,
+            SellPrices {
+                basic: 0,
+                gold: 0,
+                platinum: 0
+            }
+        );
     }
 
     #[test]

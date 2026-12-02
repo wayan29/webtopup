@@ -165,7 +165,11 @@ mod tests {
 
     #[test]
     fn request_types_require_literal_boolean_status() {
-        for value in [serde_json::json!("false"), serde_json::json!(0), serde_json::json!(null)] {
+        for value in [
+            serde_json::json!("false"),
+            serde_json::json!(0),
+            serde_json::json!(null),
+        ] {
             let error = serde_json::from_value::<SliderCreateRequest>(serde_json::json!({
                 "expectedRevision": 0,
                 "slider": {
@@ -187,9 +191,14 @@ mod tests {
             name: "Promo".into(),
             image: "/uploads/covers/example.webp".into(),
             link: "/promo".into(),
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(
-            json.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>(),
+            json.as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([
                 "_id".to_string(),
                 "image".to_string(),

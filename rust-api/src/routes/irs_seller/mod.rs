@@ -3,16 +3,13 @@ mod prepaid;
 mod settings;
 mod types;
 
-pub use admin::{admin_orders, delete_mapping, logs, mappings, save_mapping, SaveIrsMappingPayload};
+pub use admin::{
+    admin_orders, delete_mapping, logs, mappings, save_mapping, SaveIrsMappingPayload,
+};
 pub use prepaid::prepaid;
 pub use settings::{save_settings, settings};
 
-use axum::{
-    http::HeaderMap,
-    response::IntoResponse,
-    response::Response,
-    Json,
-};
+use axum::{http::HeaderMap, response::IntoResponse, response::Response, Json};
 
 use crate::{security::ErrorResponse, utils::bson::read_string};
 
@@ -66,7 +63,6 @@ pub(super) fn ip_matches_rule(client_ip: &str, rule: &str) -> bool {
     (u32::from(client) & mask) == (u32::from(range) & mask)
 }
 
-
 pub(super) fn status_message(status: axum::http::StatusCode, message: &'static str) -> Response {
     (status, Json(ErrorResponse { message })).into_response()
 }
@@ -98,4 +94,3 @@ impl EmptyStringFallback for String {
         }
     }
 }
-

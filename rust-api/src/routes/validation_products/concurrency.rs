@@ -3,13 +3,19 @@ use uuid::Uuid;
 pub const MAX_JS_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub(super) fn validate_expected_version(version: i64) -> Result<i64, ()> {
-    if (0..=MAX_JS_SAFE_INTEGER).contains(&version) { Ok(version) } else { Err(()) }
+    if (0..=MAX_JS_SAFE_INTEGER).contains(&version) {
+        Ok(version)
+    } else {
+        Err(())
+    }
 }
 
 /// The SQL catalog stores revisions starting at one; the public API exposes a zero-based version.
 pub(super) fn version_from_revision(revision: i64) -> Option<i64> {
     let version = revision.checked_sub(1)?;
-    (0..=MAX_JS_SAFE_INTEGER).contains(&version).then_some(version)
+    (0..=MAX_JS_SAFE_INTEGER)
+        .contains(&version)
+        .then_some(version)
 }
 
 pub(super) fn revision_for_expected_version(version: i64) -> Option<i64> {
@@ -32,7 +38,10 @@ mod tests {
     #[test]
     fn validates_safe_versions_and_maps_sql_revisions() {
         assert_eq!(validate_expected_version(0), Ok(0));
-        assert_eq!(validate_expected_version(MAX_JS_SAFE_INTEGER), Ok(MAX_JS_SAFE_INTEGER));
+        assert_eq!(
+            validate_expected_version(MAX_JS_SAFE_INTEGER),
+            Ok(MAX_JS_SAFE_INTEGER)
+        );
         assert_eq!(validate_expected_version(-1), Err(()));
         assert_eq!(validate_expected_version(MAX_JS_SAFE_INTEGER + 1), Err(()));
         assert_eq!(version_from_revision(1), Some(0));
