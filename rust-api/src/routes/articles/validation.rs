@@ -2,7 +2,10 @@ use axum::response::Response;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{responses::status_message, types::{ArticlePayload, NormalizedArticlePayload}};
+use super::{
+    responses::status_message,
+    types::{ArticlePayload, NormalizedArticlePayload},
+};
 
 pub fn build_article_payload(
     payload: ArticlePayload,
@@ -107,7 +110,12 @@ fn text_value(value: Option<Value>) -> Option<String> {
 }
 
 fn read_string_default(document: &Value, key: &str, default: &str) -> String {
-    document.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()).unwrap_or(default).to_string()
+    document
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default)
+        .to_string()
 }
 
 fn slugify_title(value: &str) -> String {

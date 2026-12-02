@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
-use uuid::Uuid;
 use sha2::Sha256;
+use uuid::Uuid;
 
 use crate::services::idempotency::{self as service, ROUTE_GUEST_CHECKOUT};
 
@@ -26,7 +26,11 @@ pub(super) fn guest_checkout_digest(
     hmac_key: &[u8],
     fingerprint: &GuestCheckoutFingerprint<'_>,
 ) -> String {
-    let flash_sale = if fingerprint.use_flash_sale { "true" } else { "false" };
+    let flash_sale = if fingerprint.use_flash_sale {
+        "true"
+    } else {
+        "false"
+    };
     let member_id = fingerprint
         .member_id
         .map(|id| id.simple().to_string())
@@ -82,10 +86,7 @@ mod tests {
 
     use uuid::Uuid;
 
-    use super::{
-        digest_guest_idempotency_key, guest_checkout_digest, GuestCheckoutFingerprint,
-    };
-
+    use super::{digest_guest_idempotency_key, guest_checkout_digest, GuestCheckoutFingerprint};
 
     #[test]
     fn uuid_member_digest_uses_lowercase_compact_hex() {
@@ -96,12 +97,14 @@ mod tests {
         };
         let compact = Uuid::parse_str("00112233445566778899aabbccddeeff").unwrap();
         assert_eq!(member_id.simple().to_string(), compact.simple().to_string());
-        assert_ne!(digest(&fingerprint), digest(&GuestCheckoutFingerprint {
-            member_id: None,
-            ..fixture()
-        }));
+        assert_ne!(
+            digest(&fingerprint),
+            digest(&GuestCheckoutFingerprint {
+                member_id: None,
+                ..fixture()
+            })
+        );
     }
-
 
     fn fixture<'a>() -> GuestCheckoutFingerprint<'a> {
         GuestCheckoutFingerprint {
@@ -156,7 +159,6 @@ mod tests {
         let _token_b = "token-bbbb";
         assert_eq!(digest(&fixture()), digest(&fixture()));
     }
-
 
     #[test]
     fn guest_checkout_fingerprint_covers_every_order_input() {
@@ -221,8 +223,6 @@ mod tests {
         assert_ne!(digest(&left), digest(&right));
     }
 
-
-
     #[test]
     fn raw_idempotency_key_is_hmac_digested_before_storage() {
         let raw = "550e8400-e29b-41d4-a716-446655440000";
@@ -232,7 +232,6 @@ mod tests {
         assert_eq!(stored, digest_guest_idempotency_key(b"secret", raw));
         assert_ne!(stored, digest_guest_idempotency_key(b"other-secret", raw));
     }
-
 
     #[test]
     fn oversized_frozen_response_is_rejected_before_guest_domain_execution() {
@@ -249,8 +248,10 @@ mod tests {
             mutations.fetch_add(1, Ordering::SeqCst);
         });
         assert!(result.is_err());
-        assert_eq!(mutations.load(Ordering::SeqCst), 0, "no stock/document mutation");
+        assert_eq!(
+            mutations.load(Ordering::SeqCst),
+            0,
+            "no stock/document mutation"
+        );
     }
-
-
 }

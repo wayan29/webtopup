@@ -55,7 +55,10 @@ fn default_permissions(role: &str) -> Value {
 }
 
 fn permission_flag(permissions: &Value, key: &str) -> bool {
-    permissions.get(key).and_then(Value::as_bool).unwrap_or(false)
+    permissions
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn set_permission(permissions: &mut Value, key: &str, value: bool) {
@@ -169,8 +172,14 @@ mod tests {
             "viewDeposits": false,
         });
         let permissions = build_permissions(Some(&input), "cs");
-        assert_eq!(permissions.get("approveDeposits"), Some(&serde_json::Value::Bool(true)));
-        assert_eq!(permissions.get("viewDeposits"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(
+            permissions.get("approveDeposits"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            permissions.get("viewDeposits"),
+            Some(&serde_json::Value::Bool(true))
+        );
     }
 
     #[test]
@@ -185,7 +194,13 @@ mod tests {
         });
 
         let clamped = clamp_permissions_to_actor(target, &actor);
-        assert_eq!(clamped.get("approveDeposits"), Some(&serde_json::Value::Bool(true)));
-        assert_eq!(clamped.get("viewDeposits"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(
+            clamped.get("approveDeposits"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            clamped.get("viewDeposits"),
+            Some(&serde_json::Value::Bool(true))
+        );
     }
 }

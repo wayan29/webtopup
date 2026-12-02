@@ -1,7 +1,8 @@
 use serde_json::Value;
 use sqlx::PgPool;
 
-const MARGIN_DEFAULTS: &str = r#"{"basic":10.0,"gold":5.0,"platinum":0.0,"note":"","updatedBy":null}"#;
+const MARGIN_DEFAULTS: &str =
+    r#"{"basic":10.0,"gold":5.0,"platinum":0.0,"note":"","updatedBy":null}"#;
 
 pub async fn load_margin_setting(pool: &PgPool) -> Option<Value> {
     let (value, updated_at) = sqlx::query_as::<_, (Value, chrono::DateTime<chrono::Utc>)>(

@@ -14,9 +14,14 @@ pub struct SliderMutationReadiness {
     pub mutation_ready: bool,
 }
 
-pub async fn probe(pool: &PgPool, upload_root: &Path) -> Result<SliderMutationReadiness, sqlx::Error> {
+pub async fn probe(
+    pool: &PgPool,
+    upload_root: &Path,
+) -> Result<SliderMutationReadiness, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&mut *tx).await?;
+    sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&mut *tx)
+        .await?;
     tx.rollback().await?;
 
     let exact_indexes_ready: bool = sqlx::query_scalar(
@@ -37,11 +42,10 @@ pub async fn probe(pool: &PgPool, upload_root: &Path) -> Result<SliderMutationRe
     )
     .fetch_one(pool)
     .await?;
-    let assets: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT path,folder,state FROM managed_assets ORDER BY path",
-    )
-    .fetch_all(pool)
-    .await?;
+    let assets: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT path,folder,state FROM managed_assets ORDER BY path")
+            .fetch_all(pool)
+            .await?;
     let registry_ready = invalid_rows == 0
         && assets.iter().all(|(path, folder, state)| {
             let Some(name) = path.strip_prefix(&format!("/uploads/{folder}/")) else {
@@ -49,7 +53,10 @@ pub async fn probe(pool: &PgPool, upload_root: &Path) -> Result<SliderMutationRe
             };
             !name.is_empty()
                 && !name.contains('/')
-                && matches!(folder.as_str(), "icons" | "covers" | "popups" | "instructions")
+                && matches!(
+                    folder.as_str(),
+                    "icons" | "covers" | "popups" | "instructions"
+                )
                 && (state == "deleted" || upload_root.join(folder).join(name).is_file())
         });
 

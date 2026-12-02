@@ -6,9 +6,7 @@ use axum::{
 use chrono::{Datelike, Local};
 use rand::{distributions::Alphanumeric, Rng};
 
-use crate::{
-    security::ErrorResponse,
-};
+use crate::security::ErrorResponse;
 
 const MAX_LIMIT: i64 = 100;
 
@@ -49,7 +47,6 @@ fn generate_guest_ref_id() -> String {
     )
 }
 
-
 fn build_action_note(fallback_note: &str, note: Option<&str>) -> String {
     note.map(str::trim)
         .filter(|value| !value.is_empty())
@@ -65,7 +62,6 @@ fn parse_positive_i64(value: Option<&str>, fallback: i64, max: i64) -> i64 {
         .unwrap_or(fallback)
 }
 
-
 fn transaction_not_found() -> Response {
     (
         axum::http::StatusCode::NOT_FOUND,
@@ -75,7 +71,6 @@ fn transaction_not_found() -> Response {
     )
         .into_response()
 }
-
 
 fn internal_error() -> Response {
     status_message(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")

@@ -17,7 +17,8 @@ const SITE_CONFIG_START_SCENARIO: &str = "site_config_transaction_start_unavaila
 const SITE_CONFIG_UNDO_MISMATCH_SCENARIO: &str = "site_config_claim_undo_mismatch";
 const SITE_CONFIG_COMMIT_UNKNOWN_SCENARIO: &str = "site_config_commit_unknown_unresolved";
 pub const MANAGED_ASSET_UNLINK_SCENARIO: &str = "managed_asset_unlink_failure";
-pub const MANAGED_ASSET_DELETE_AFTER_FIRST_SCAN_SCENARIO: &str = "managed_asset_delete_after_first_scan";
+pub const MANAGED_ASSET_DELETE_AFTER_FIRST_SCAN_SCENARIO: &str =
+    "managed_asset_delete_after_first_scan";
 pub const SLIDER_RESPONSE_LOSS_SCENARIO: &str = "slider_response_loss_after_commit";
 pub const SLIDER_TRANSACTION_PROBE_SCENARIO: &str = "slider_transaction_probe_unavailable";
 pub const SLIDER_BEFORE_TRANSACTION_START_SCENARIO: &str = "slider_before_transaction_start";
@@ -26,7 +27,8 @@ pub const SLIDER_AFTER_REGISTRY_WRITE_SCENARIO: &str = "slider_after_registry_wr
 pub const SLIDER_AFTER_DOMAIN_WRITE_SCENARIO: &str = "slider_after_domain_write";
 pub const SLIDER_AUDIT_FAILURE_SCENARIO: &str = "slider_audit_failure";
 pub const SLIDER_COMMIT_UNKNOWN_SCENARIO: &str = "slider_commit_unknown_unresolved";
-pub const SLIDER_COMPLETE_DURING_UNKNOWN_SCENARIO: &str = "slider_complete_during_commit_unknown_mark";
+pub const SLIDER_COMPLETE_DURING_UNKNOWN_SCENARIO: &str =
+    "slider_complete_during_commit_unknown_mark";
 pub const SLIDER_FROZEN_RESPONSE_OVERSIZE_SCENARIO: &str = "slider_frozen_response_oversize";
 pub const SLIDER_REFERENCE_COUNT_MISMATCH_SCENARIO: &str = "slider_reference_count_mismatch";
 pub const SLIDER_UNLINK_FAILURE_SCENARIO: &str = "slider_unlink_failure";
@@ -111,21 +113,51 @@ pub async fn consume_slider_rust_fault(scenario: &str) -> bool {
     .await
 }
 
-pub async fn consume_slider_transaction_probe_fault() -> bool { consume_slider_rust_fault(SLIDER_TRANSACTION_PROBE_SCENARIO).await }
-pub async fn consume_slider_before_transaction_start_fault() -> bool { consume_slider_rust_fault(SLIDER_BEFORE_TRANSACTION_START_SCENARIO).await }
-pub async fn consume_slider_after_claim_fence_fault() -> bool { consume_slider_rust_fault(SLIDER_AFTER_CLAIM_FENCE_SCENARIO).await }
-pub async fn consume_slider_after_registry_write_fault() -> bool { consume_slider_rust_fault(SLIDER_AFTER_REGISTRY_WRITE_SCENARIO).await }
-pub async fn consume_slider_after_domain_write_fault() -> bool { consume_slider_rust_fault(SLIDER_AFTER_DOMAIN_WRITE_SCENARIO).await }
-pub async fn consume_slider_audit_failure_fault() -> bool { consume_slider_rust_fault(SLIDER_AUDIT_FAILURE_SCENARIO).await }
-pub async fn consume_slider_commit_unknown_fault() -> bool { consume_slider_rust_fault(SLIDER_COMMIT_UNKNOWN_SCENARIO).await }
-pub async fn consume_slider_complete_during_unknown_fault() -> bool { consume_slider_rust_fault(SLIDER_COMPLETE_DURING_UNKNOWN_SCENARIO).await }
-pub async fn consume_slider_frozen_response_oversize_fault() -> bool { consume_slider_rust_fault(SLIDER_FROZEN_RESPONSE_OVERSIZE_SCENARIO).await }
-pub async fn consume_slider_reference_count_mismatch_fault() -> bool { consume_slider_rust_fault(SLIDER_REFERENCE_COUNT_MISMATCH_SCENARIO).await }
-pub async fn consume_slider_unlink_failure_fault() -> bool { consume_slider_rust_fault(SLIDER_UNLINK_FAILURE_SCENARIO).await }
-pub async fn consume_slider_revision_conflict_fault() -> bool { consume_slider_rust_fault(SLIDER_REVISION_CONFLICT_SCENARIO).await }
-pub async fn consume_slider_create_contention_fault() -> bool { consume_slider_rust_fault(SLIDER_CREATE_CONTENTION_SCENARIO).await }
-pub async fn consume_slider_order_contention_fault() -> bool { consume_slider_rust_fault(SLIDER_ORDER_CONTENTION_SCENARIO).await }
-pub async fn consume_slider_limit_contention_fault() -> bool { consume_slider_rust_fault(SLIDER_LIMIT_CONTENTION_SCENARIO).await }
+pub async fn consume_slider_transaction_probe_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_TRANSACTION_PROBE_SCENARIO).await
+}
+pub async fn consume_slider_before_transaction_start_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_BEFORE_TRANSACTION_START_SCENARIO).await
+}
+pub async fn consume_slider_after_claim_fence_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_AFTER_CLAIM_FENCE_SCENARIO).await
+}
+pub async fn consume_slider_after_registry_write_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_AFTER_REGISTRY_WRITE_SCENARIO).await
+}
+pub async fn consume_slider_after_domain_write_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_AFTER_DOMAIN_WRITE_SCENARIO).await
+}
+pub async fn consume_slider_audit_failure_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_AUDIT_FAILURE_SCENARIO).await
+}
+pub async fn consume_slider_commit_unknown_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_COMMIT_UNKNOWN_SCENARIO).await
+}
+pub async fn consume_slider_complete_during_unknown_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_COMPLETE_DURING_UNKNOWN_SCENARIO).await
+}
+pub async fn consume_slider_frozen_response_oversize_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_FROZEN_RESPONSE_OVERSIZE_SCENARIO).await
+}
+pub async fn consume_slider_reference_count_mismatch_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_REFERENCE_COUNT_MISMATCH_SCENARIO).await
+}
+pub async fn consume_slider_unlink_failure_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_UNLINK_FAILURE_SCENARIO).await
+}
+pub async fn consume_slider_revision_conflict_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_REVISION_CONFLICT_SCENARIO).await
+}
+pub async fn consume_slider_create_contention_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_CREATE_CONTENTION_SCENARIO).await
+}
+pub async fn consume_slider_order_contention_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_ORDER_CONTENTION_SCENARIO).await
+}
+pub async fn consume_slider_limit_contention_fault() -> bool {
+    consume_slider_rust_fault(SLIDER_LIMIT_CONTENTION_SCENARIO).await
+}
 
 /// Pause one deletion transaction after its first legacy/reference scan. This is deliberately
 /// local-only and one-shot so the integration can synchronize a writer commit into the race.
@@ -174,12 +206,18 @@ async fn consume_site_config_fault(scenario: &str) -> bool {
     let Some((state_dir, capability)) = guarded_fault_context() else {
         return false;
     };
-    consume_named_fault_files(&state_dir, &capability, scenario, serde_json::json!({
-        "activationId": "",
-        "scenario": scenario,
-        "rustOnly": true,
-        "consumed": true,
-    })).await
+    consume_named_fault_files(
+        &state_dir,
+        &capability,
+        scenario,
+        serde_json::json!({
+            "activationId": "",
+            "scenario": scenario,
+            "rustOnly": true,
+            "consumed": true,
+        }),
+    )
+    .await
 }
 
 fn guarded_fault_context() -> Option<(PathBuf, String)> {
@@ -250,7 +288,9 @@ async fn consume_named_fault_files(
     }
     let temporary = state_dir.join(format!("fault-evidence.{}.tmp", std::process::id()));
     let evidence_path = state_dir.join("fault-evidence.json");
-    let wrote = tokio::fs::write(&temporary, evidence.to_string()).await.is_ok()
+    let wrote = tokio::fs::write(&temporary, evidence.to_string())
+        .await
+        .is_ok()
         && tokio::fs::rename(&temporary, &evidence_path).await.is_ok();
     let _ = tokio::fs::remove_file(&claimed_path).await;
     wrote

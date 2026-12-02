@@ -44,7 +44,6 @@ fn vendor_balance_bad_request(message: &str) -> Response {
         .into_response()
 }
 
-
 fn status_message(status: axum::http::StatusCode, message: &'static str) -> Response {
     (status, Json(ErrorResponse { message })).into_response()
 }
@@ -73,6 +72,9 @@ impl IfEmpty for String {
 fn unavailable() -> Response {
     (
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        Json(ErrorResponse { message: "SQL store is not available" }),
-    ).into_response()
+        Json(ErrorResponse {
+            message: "SQL store is not available",
+        }),
+    )
+        .into_response()
 }

@@ -17,16 +17,34 @@ pub(super) enum ValidationProductAuditOperation {
 
 impl ValidationProductAuditOperation {
     pub(super) fn as_str(self) -> &'static str {
-        match self { Self::Create => "create", Self::Update => "update", Self::StatusChange => "status_change", Self::Archive => "archive" }
+        match self {
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::StatusChange => "status_change",
+            Self::Archive => "archive",
+        }
     }
     fn action(self) -> &'static str {
-        match self { Self::Create => "create", Self::Update | Self::StatusChange => "update", Self::Archive => "delete" }
+        match self {
+            Self::Create => "create",
+            Self::Update | Self::StatusChange => "update",
+            Self::Archive => "delete",
+        }
     }
     fn method(self) -> &'static str {
-        match self { Self::Create => "POST", Self::Update | Self::StatusChange => "PUT", Self::Archive => "DELETE" }
+        match self {
+            Self::Create => "POST",
+            Self::Update | Self::StatusChange => "PUT",
+            Self::Archive => "DELETE",
+        }
     }
     fn summary(self, sku: &str) -> String {
-        match self { Self::Create => format!("Membuat produk validasi {sku}"), Self::Update => format!("Memperbarui produk validasi {sku}"), Self::StatusChange => format!("Mengubah status produk validasi {sku}"), Self::Archive => format!("Mengarsipkan produk validasi {sku}") }
+        match self {
+            Self::Create => format!("Membuat produk validasi {sku}"),
+            Self::Update => format!("Memperbarui produk validasi {sku}"),
+            Self::StatusChange => format!("Mengubah status produk validasi {sku}"),
+            Self::Archive => format!("Mengarsipkan produk validasi {sku}"),
+        }
     }
 }
 
@@ -40,13 +58,25 @@ pub(super) fn build_validation_product_audit_payload(
     headers: &HeaderMap,
 ) -> Value {
     let span_trace = crate::services::correlation::current_span_correlation_trace_id();
-    let gateway_trace = headers.get(crate::services::correlation::GATEWAY_CORRELATION_HEADER).and_then(|value| value.to_str().ok()).filter(|value| crate::services::correlation::validate_trace_id(value));
+    let gateway_trace = headers
+        .get(crate::services::correlation::GATEWAY_CORRELATION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| crate::services::correlation::validate_trace_id(value));
     let correlation = if let Some(trace_id) = gateway_trace {
-        crate::services::correlation::CorrelationResolution { trace_id: Some(trace_id.to_ascii_lowercase()), source: crate::services::correlation::CorrelationSource::GatewayHeader }
+        crate::services::correlation::CorrelationResolution {
+            trace_id: Some(trace_id.to_ascii_lowercase()),
+            source: crate::services::correlation::CorrelationSource::GatewayHeader,
+        }
     } else if let Some(trace_id) = span_trace {
-        crate::services::correlation::CorrelationResolution { trace_id: Some(trace_id), source: crate::services::correlation::CorrelationSource::OtelSpan }
+        crate::services::correlation::CorrelationResolution {
+            trace_id: Some(trace_id),
+            source: crate::services::correlation::CorrelationSource::OtelSpan,
+        }
     } else {
-        crate::services::correlation::CorrelationResolution { trace_id: None, source: crate::services::correlation::CorrelationSource::Absent }
+        crate::services::correlation::CorrelationResolution {
+            trace_id: None,
+            source: crate::services::correlation::CorrelationSource::Absent,
+        }
     };
     let mut payload = json!({
         "resource": RESOURCE_TYPE,
@@ -64,9 +94,15 @@ pub(super) fn build_validation_product_audit_payload(
         "auditSource": "rust_domain",
         "correlationSource": correlation.source.as_str(),
     });
-    if let Some(trace_id) = correlation.trace_id { payload["traceId"] = json!(trace_id); }
-    if let Some(before) = before { payload["before"] = sanitize_snapshot(before); }
-    if let Some(after) = after { payload["after"] = sanitize_snapshot(after); }
+    if let Some(trace_id) = correlation.trace_id {
+        payload["traceId"] = json!(trace_id);
+    }
+    if let Some(before) = before {
+        payload["before"] = sanitize_snapshot(before);
+    }
+    if let Some(after) = after {
+        payload["after"] = sanitize_snapshot(after);
+    }
     payload
 }
 
@@ -76,7 +112,11 @@ pub(super) async fn persist_validation_product_audit(
     operation: ValidationProductAuditOperation,
     payload: Value,
 ) -> Result<(), sqlx::Error> {
-    let trace_id = payload.get("traceId").and_then(Value::as_str).unwrap_or("").to_owned();
+    let trace_id = payload
+        .get("traceId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     sqlx::query("INSERT INTO audit_events(actor, action, outcome, correlation, payload) VALUES($1,$2,'success',$3,$4)")
         .bind(actor.to_string())
         .bind(operation.action())
@@ -87,8 +127,17 @@ pub(super) async fn persist_validation_product_audit(
     Ok(())
 }
 
-pub(super) fn resolve_audit_operation(archive: bool, status_only: bool) -> ValidationProductAuditOperation {
-    if archive { ValidationProductAuditOperation::Archive } else if status_only { ValidationProductAuditOperation::StatusChange } else { ValidationProductAuditOperation::Update }
+pub(super) fn resolve_audit_operation(
+    archive: bool,
+    status_only: bool,
+) -> ValidationProductAuditOperation {
+    if archive {
+        ValidationProductAuditOperation::Archive
+    } else if status_only {
+        ValidationProductAuditOperation::StatusChange
+    } else {
+        ValidationProductAuditOperation::Update
+    }
 }
 
 fn sanitize_snapshot(value: &Value) -> Value {
@@ -114,12 +163,28 @@ fn sanitize_snapshot(value: &Value) -> Value {
             "platinum": bounded_money(value["price"]["platinum"].as_i64()),
         }
     });
-    if serde_json::to_vec(&snapshot).map_or(false, |bytes| bytes.len() > SNAPSHOT_MAX_SERIALIZED_BYTES) {
+    if serde_json::to_vec(&snapshot)
+        .map_or(false, |bytes| bytes.len() > SNAPSHOT_MAX_SERIALIZED_BYTES)
+    {
         for field in ["name", "code"] {
-            if let Some(text) = snapshot[field].as_str() { snapshot[field] = json!(text.chars().take(text.chars().count()/2).collect::<String>()); }
+            if let Some(text) = snapshot[field].as_str() {
+                snapshot[field] = json!(text
+                    .chars()
+                    .take(text.chars().count() / 2)
+                    .collect::<String>());
+            }
         }
     }
     snapshot
 }
-fn clipped(value: Option<&str>, max: usize) -> Value { value.map(|v| json!(v.chars().take(max).collect::<String>())).unwrap_or(Value::Null) }
-fn bounded_money(value: Option<i64>) -> Value { value.filter(|v| (0..=100_000_000).contains(v)).map(Value::from).unwrap_or(Value::Null) }
+fn clipped(value: Option<&str>, max: usize) -> Value {
+    value
+        .map(|v| json!(v.chars().take(max).collect::<String>()))
+        .unwrap_or(Value::Null)
+}
+fn bounded_money(value: Option<i64>) -> Value {
+    value
+        .filter(|v| (0..=100_000_000).contains(v))
+        .map(Value::from)
+        .unwrap_or(Value::Null)
+}

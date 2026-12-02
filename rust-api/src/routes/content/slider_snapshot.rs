@@ -1,6 +1,9 @@
 //! Versioned slider reads from `content_sliders` and `content_revisions`.
 
-use std::{fmt::Write, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    fmt::Write,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use chrono::{DateTime, Utc};
@@ -11,14 +14,12 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::{
-    security::require_proxy_context,
-    services::correlation::validate_trace_id,
-    state::AppState,
+    security::require_proxy_context, services::correlation::validate_trace_id, state::AppState,
 };
 
 use super::{
-    PublicSliderItem, MAX_CURRENT_SLIDERS, MAX_PUBLIC_SLIDERS, SLIDER_MUTATION_CONTRACT,
-    normalize_slider_link,
+    normalize_slider_link, PublicSliderItem, MAX_CURRENT_SLIDERS, MAX_PUBLIC_SLIDERS,
+    SLIDER_MUTATION_CONTRACT,
 };
 
 pub const SLIDER_CAPABILITY_VERSION_HEADER: &str = "x-webtopup-slider-contract-version";
@@ -124,7 +125,12 @@ fn public_item(row: &SliderRow) -> PublicSliderItem {
     if normalize_slider_link(&link).is_err() {
         link.clear();
     }
-    PublicSliderItem { id: row.id.to_string(), name: row.name.clone(), image: row.image.clone(), link }
+    PublicSliderItem {
+        id: row.id.to_string(),
+        name: row.name.clone(),
+        image: row.image.clone(),
+        link,
+    }
 }
 
 fn row_from(row: &sqlx::postgres::PgRow) -> SliderRow {
@@ -179,11 +185,18 @@ fn limits(current: &[SliderRow]) -> SliderLimits {
     }
 }
 
-async fn load_admin(pool: &PgPool, lifecycle: &str) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
+async fn load_admin(
+    pool: &PgPool,
+    lifecycle: &str,
+) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
     for _ in 0..SNAPSHOT_ATTEMPTS {
         let before = load_slider_revision(pool).await?;
         let current = load_rows(pool, "active").await?;
-        let listed = if lifecycle == "active" { current.clone() } else { load_rows(pool, lifecycle).await? };
+        let listed = if lifecycle == "active" {
+            current.clone()
+        } else {
+            load_rows(pool, lifecycle).await?
+        };
         let after = load_slider_revision(pool).await?;
         if before == after {
             return Ok(SliderAdminSnapshot {
@@ -197,15 +210,21 @@ async fn load_admin(pool: &PgPool, lifecycle: &str) -> Result<SliderAdminSnapsho
     Err(SliderSnapshotError::Unstable)
 }
 
-pub async fn load_current_snapshot(pool: &PgPool) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
+pub async fn load_current_snapshot(
+    pool: &PgPool,
+) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
     load_admin(pool, "active").await
 }
 
-pub async fn load_archived_snapshot(pool: &PgPool) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
+pub async fn load_archived_snapshot(
+    pool: &PgPool,
+) -> Result<SliderAdminSnapshot, SliderSnapshotError> {
     load_admin(pool, "archived").await
 }
 
-pub async fn load_public_snapshot(pool: &PgPool) -> Result<(i64, Vec<PublicSliderItem>), SliderSnapshotError> {
+pub async fn load_public_snapshot(
+    pool: &PgPool,
+) -> Result<(i64, Vec<PublicSliderItem>), SliderSnapshotError> {
     for _ in 0..SNAPSHOT_ATTEMPTS {
         let before = load_slider_revision(pool).await?;
         let mut rows = load_rows(pool, "active").await?;
@@ -219,16 +238,22 @@ pub async fn load_public_snapshot(pool: &PgPool) -> Result<(i64, Vec<PublicSlide
     Err(SliderSnapshotError::Unstable)
 }
 
-pub(super) async fn lock_rows(tx: &mut Transaction<'_, Postgres>) -> Result<(i64, Vec<SliderRow>), sqlx::Error> {
-    let revision: i64 = sqlx::query_scalar("SELECT revision FROM content_revisions WHERE domain='sliders' FOR UPDATE")
-        .fetch_one(&mut **tx)
-        .await?;
-    let rows = sqlx::query(&format!("{ROW_SQL} ORDER BY lifecycle, sort_order, id FOR UPDATE"))
-        .fetch_all(&mut **tx)
-        .await?
-        .iter()
-        .map(row_from)
-        .collect();
+pub(super) async fn lock_rows(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(i64, Vec<SliderRow>), sqlx::Error> {
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT revision FROM content_revisions WHERE domain='sliders' FOR UPDATE",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let rows = sqlx::query(&format!(
+        "{ROW_SQL} ORDER BY lifecycle, sort_order, id FOR UPDATE"
+    ))
+    .fetch_all(&mut **tx)
+    .await?
+    .iter()
+    .map(row_from)
+    .collect();
     Ok((revision, rows))
 }
 
@@ -236,12 +261,25 @@ pub fn slider_etag(revision: i64) -> String {
     format!("\"sliders-{revision}\"")
 }
 
-pub fn slider_capability_mac_input(method: &Method, path: &str, timestamp: &str, correlation_id: &str) -> String {
-    [SLIDER_CAPABILITY_INPUT_VERSION, method.as_str(), path, timestamp, correlation_id].join("\n")
+pub fn slider_capability_mac_input(
+    method: &Method,
+    path: &str,
+    timestamp: &str,
+    correlation_id: &str,
+) -> String {
+    [
+        SLIDER_CAPABILITY_INPUT_VERSION,
+        method.as_str(),
+        path,
+        timestamp,
+        correlation_id,
+    ]
+    .join("\n")
 }
 
 fn slider_capability_assertion(secret: &str, input: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of every length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts keys of every length");
     mac.update(input.as_bytes());
     let digest = mac.finalize().into_bytes();
     let mut encoded = String::with_capacity(digest.len() * 2);
@@ -252,43 +290,102 @@ fn slider_capability_assertion(secret: &str, input: &str) -> String {
 }
 
 fn trusted_gateway_correlation_id(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(crate::services::correlation::GATEWAY_CORRELATION_HEADER)?.to_str().ok()?;
-    if validate_trace_id(value) && value.bytes().all(|byte| !byte.is_ascii_uppercase()) { Some(value) } else { None }
+    let value = headers
+        .get(crate::services::correlation::GATEWAY_CORRELATION_HEADER)?
+        .to_str()
+        .ok()?;
+    if validate_trace_id(value) && value.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+        Some(value)
+    } else {
+        None
+    }
 }
 fn valid_decimal_timestamp(value: &str) -> Option<i128> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) { None } else { value.parse().ok() }
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        None
+    } else {
+        value.parse().ok()
+    }
 }
 
 fn timestamp_is_fresh(timestamp: &str) -> bool {
-    let Some(timestamp) = valid_decimal_timestamp(timestamp) else { return false; };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return false; };
+    let Some(timestamp) = valid_decimal_timestamp(timestamp) else {
+        return false;
+    };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return false;
+    };
     (timestamp - now.as_millis() as i128).abs() <= SLIDER_CAPABILITY_MAX_CLOCK_SKEW_MS
 }
 
-pub fn slider_capability_marker(headers: &HeaderMap, state: &AppState, method: &Method, uri: &Uri) -> bool {
+pub fn slider_capability_marker(
+    headers: &HeaderMap,
+    state: &AppState,
+    method: &Method,
+    uri: &Uri,
+) -> bool {
     if !state.slider_mutation_readiness.mutation_ready
         || method != Method::GET
         || uri.query().is_some()
-        || !matches!(uri.path(), "/v2/sliders/admin/all" | "/v2/sliders/admin/archived")
+        || !matches!(
+            uri.path(),
+            "/v2/sliders/admin/all" | "/v2/sliders/admin/archived"
+        )
         || require_proxy_context(headers, state).is_err()
     {
         return false;
     }
-    let Some(version) = headers.get(SLIDER_CAPABILITY_VERSION_HEADER).and_then(|value| value.to_str().ok()) else { return false; };
-    if version != SLIDER_MUTATION_CONTRACT { return false; }
-    let Some(timestamp) = headers.get(SLIDER_CAPABILITY_TIMESTAMP_HEADER).and_then(|value| value.to_str().ok()) else { return false; };
-    if !timestamp_is_fresh(timestamp) { return false; }
-    let Some(assertion) = headers.get(SLIDER_CAPABILITY_ASSERTION_HEADER).and_then(|value| value.to_str().ok()) else { return false; };
-    if assertion.len() != 64 || !assertion.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) { return false; }
-    let Some(correlation_id) = trusted_gateway_correlation_id(headers) else { return false; };
+    let Some(version) = headers
+        .get(SLIDER_CAPABILITY_VERSION_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    if version != SLIDER_MUTATION_CONTRACT {
+        return false;
+    }
+    let Some(timestamp) = headers
+        .get(SLIDER_CAPABILITY_TIMESTAMP_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    if !timestamp_is_fresh(timestamp) {
+        return false;
+    }
+    let Some(assertion) = headers
+        .get(SLIDER_CAPABILITY_ASSERTION_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    if assertion.len() != 64
+        || !assertion
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let Some(correlation_id) = trusted_gateway_correlation_id(headers) else {
+        return false;
+    };
     let input = slider_capability_mac_input(method, uri.path(), timestamp, correlation_id);
-    slider_capability_assertion(&state.proxy_secret, &input).as_bytes().ct_eq(assertion.as_bytes()).into()
+    slider_capability_assertion(&state.proxy_secret, &input)
+        .as_bytes()
+        .ct_eq(assertion.as_bytes())
+        .into()
 }
 
 pub fn matches_slider_etag(value: Option<&HeaderValue>, revision: i64) -> bool {
-    let Some(raw) = value.and_then(|value| value.to_str().ok()) else { return false; };
-    let Some(members) = split_entity_tag_list(raw) else { return false; };
-    if members.is_empty() || members.iter().any(|member| !valid_entity_tag(member)) { return false; }
+    let Some(raw) = value.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let Some(members) = split_entity_tag_list(raw) else {
+        return false;
+    };
+    if members.is_empty() || members.iter().any(|member| !valid_entity_tag(member)) {
+        return false;
+    }
     let expected = slider_etag(revision);
     members.iter().any(|member| *member == expected)
 }
@@ -298,15 +395,26 @@ fn split_entity_tag_list(raw: &str) -> Option<Vec<&str>> {
     let mut start = 0;
     let mut in_quotes = false;
     for (index, byte) in raw.bytes().enumerate() {
-        if byte == b'"' { in_quotes = !in_quotes; }
-        else if !in_quotes && byte == b',' { members.push(raw[start..index].trim()); start = index + 1; }
+        if byte == b'"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes && byte == b',' {
+            members.push(raw[start..index].trim());
+            start = index + 1;
+        }
     }
-    if in_quotes { return None; }
+    if in_quotes {
+        return None;
+    }
     members.push(raw[start..].trim());
     Some(members)
 }
 
 fn valid_entity_tag(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' && bytes[1..bytes.len() - 1].iter().all(|byte| byte.is_ascii() && *byte != b'"')
+    bytes.len() >= 2
+        && bytes[0] == b'"'
+        && bytes[bytes.len() - 1] == b'"'
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|byte| byte.is_ascii() && *byte != b'"')
 }

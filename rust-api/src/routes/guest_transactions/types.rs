@@ -245,7 +245,6 @@ pub(super) struct PaymentMethodCheckBrief {
     pub(super) account_name: Option<String>,
 }
 
-
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GuestCreateResponse {

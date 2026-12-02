@@ -86,7 +86,12 @@ mod tests {
             "127.0.0.1",
         );
         assert_eq!(
-            event.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>(),
+            event
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
             [
                 "provider",
                 "event",

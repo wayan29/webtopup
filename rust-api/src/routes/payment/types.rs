@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-
 #[derive(Serialize)]
 pub(super) struct PaymentCategoryItem {
     #[serde(rename = "_id")]
@@ -26,7 +25,6 @@ pub(super) struct PaymentCategoryItem {
     #[serde(rename = "deleteBlockedReason")]
     pub(super) delete_blocked_reason: String,
 }
-
 
 #[derive(Deserialize)]
 pub struct ReorderPaymentCategoriesPayload {
@@ -106,4 +104,3 @@ pub(super) struct ValidPaymentMethodPayload {
     pub(super) use_unique_code: bool,
     pub(super) status: String,
 }
-

@@ -32,5 +32,14 @@ pub async fn ops_snapshot_queries(
     // Giveaway aggregates remain None until SQL has an authoritative giveaway entity and credit-event table.
     let promo = sqlx::query("SELECT COUNT(*) FILTER(WHERE kind='balance' AND NOT is_redeemed AND NOT is_archived AND created_at<=now()-interval '30 days')::bigint idle,COUNT(*) FILTER(WHERE kind='discount' AND NOT is_archived AND used_count<max_uses)::bigint discount_open,(SELECT COUNT(*)::bigint FROM content_flash_sales WHERE is_active AND start_date<=now() AND end_date>=now()) flash_live FROM vouchers")
         .fetch_one(pool).await.map(|row| PromoOpsSummary { idle_vouchers: row.get("idle"), discount_vouchers_open: row.get("discount_open"), flash_sales_live: row.get("flash_live"), ..PromoOpsSummary::default() }).unwrap_or_default();
-    (transactions_today, deposits, vendors, StuckOpsSummary { threshold_minutes: 15, total: stuck }, promo)
+    (
+        transactions_today,
+        deposits,
+        vendors,
+        StuckOpsSummary {
+            threshold_minutes: 15,
+            total: stuck,
+        },
+        promo,
+    )
 }

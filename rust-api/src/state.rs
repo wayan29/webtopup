@@ -103,14 +103,16 @@ impl AppState {
                 &env::var("SESSION_RECOVERY_ENCRYPTION_KEYS")
                     .context("SESSION_RECOVERY_ENCRYPTION_KEYS must be configured")?,
             )?,
-            slider_mutation_readiness: crate::services::slider_readiness::SliderMutationReadiness::default(),
+            slider_mutation_readiness:
+                crate::services::slider_readiness::SliderMutationReadiness::default(),
         }))
     }
 }
 
 async fn connect_postgres() -> anyhow::Result<sqlx::PgPool> {
     let database_url = env::var("DATABASE_URL").context("DATABASE_URL must be configured")?;
-    let expected = env::var("SQL_DATABASE").context("SQL_DATABASE must identify the target database")?;
+    let expected =
+        env::var("SQL_DATABASE").context("SQL_DATABASE must identify the target database")?;
     let url = url::Url::parse(&database_url).context("DATABASE_URL must be a PostgreSQL URL")?;
     if !matches!(url.scheme(), "postgres" | "postgresql")
         || url.path().trim_start_matches('/') != expected
@@ -126,8 +128,12 @@ async fn connect_postgres() -> anyhow::Result<sqlx::PgPool> {
         .await
         .context("PostgreSQL pool unavailable")?;
     let actual: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool).await.context("PostgreSQL target verification failed")?;
-    if actual != expected { anyhow::bail!("PostgreSQL connected target mismatch"); }
+        .fetch_one(&pool)
+        .await
+        .context("PostgreSQL target verification failed")?;
+    if actual != expected {
+        anyhow::bail!("PostgreSQL connected target mismatch");
+    }
     Ok(pool)
 }
 

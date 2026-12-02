@@ -173,7 +173,6 @@ async fn top_up_tokovoucher(
     })
 }
 
-
 struct RecheckVendorCredentials {
     username: String,
     secret: String,
@@ -192,8 +191,7 @@ async fn find_vendor_config(state: &AppState, name: &str) -> Option<Value> {
         "api_base_url": row.get::<String, _>("api_base_url"),
         "config": row.get::<Value, _>("config"),
         "status": row.get::<bool, _>("status"),
-    })
-    )
+    }))
 }
 
 async fn digiflazz_credentials_for_recheck(
@@ -261,7 +259,12 @@ async fn tokovoucher_credentials_for_recheck(state: &AppState) -> Option<Recheck
     })
 }
 
-fn decrypted_config_string(config: &Value, key: &str, provider: &str, field: &str) -> Option<String> {
+fn decrypted_config_string(
+    config: &Value,
+    key: &str,
+    provider: &str,
+    field: &str,
+) -> Option<String> {
     let value = config.get(key)?.as_str()?.trim();
     if value.is_empty() {
         return None;

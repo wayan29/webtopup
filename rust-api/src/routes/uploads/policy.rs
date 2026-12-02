@@ -54,7 +54,9 @@ impl CanonicalImage {
     ///
     /// This deliberately derives size from the canonical bytes, rather than the client payload,
     /// so registry rows describe exactly what was published to the filesystem.
-    pub fn registry_metadata(&self) -> crate::services::managed_asset_registry::CanonicalImageMetadata {
+    pub fn registry_metadata(
+        &self,
+    ) -> crate::services::managed_asset_registry::CanonicalImageMetadata {
         crate::services::managed_asset_registry::CanonicalImageMetadata {
             format: self.format.extension().to_string(),
             width: self.width,
@@ -132,7 +134,8 @@ pub fn validate_and_reencode_image(input: &[u8]) -> Result<CanonicalImage, Image
         return Err(ImagePolicyError::UnsupportedImageFormat);
     }
 
-    let detected = image::guess_format(input).map_err(|_| ImagePolicyError::UnsupportedImageFormat)?;
+    let detected =
+        image::guess_format(input).map_err(|_| ImagePolicyError::UnsupportedImageFormat)?;
     let format = match detected {
         image::ImageFormat::Jpeg => CanonicalImageFormat::Jpeg,
         image::ImageFormat::Png => CanonicalImageFormat::Png,
@@ -174,10 +177,10 @@ pub fn validate_and_reencode_image(input: &[u8]) -> Result<CanonicalImage, Image
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| map_decode_error(error))?;
-    let orientation = image::ImageDecoder::orientation(&mut decoder)
-        .map_err(|error| map_decode_error(error))?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| map_decode_error(error))?;
+    let orientation =
+        image::ImageDecoder::orientation(&mut decoder).map_err(|error| map_decode_error(error))?;
+    let mut decoded =
+        image::DynamicImage::from_decoder(decoder).map_err(|error| map_decode_error(error))?;
     decoded.apply_orientation(orientation);
 
     let (final_width, final_height) = decoded.dimensions();
@@ -283,17 +286,16 @@ mod tests {
     use super::*;
     use image::{DynamicImage, ImageBuffer, ImageEncoder, Rgba};
 
-    fn fixture_image(format: CanonicalImageFormat, width: u32, height: u32, with_alpha: bool) -> Vec<u8> {
+    fn fixture_image(
+        format: CanonicalImageFormat,
+        width: u32,
+        height: u32,
+        with_alpha: bool,
+    ) -> Vec<u8> {
         let alpha = if with_alpha { 128 } else { 255 };
-        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-            ImageBuffer::from_fn(width, height, |x, y| {
-                Rgba([
-                    ((x * 40) % 255) as u8,
-                    ((y * 40) % 255) as u8,
-                    200,
-                    alpha,
-                ])
-            });
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_fn(width, height, |x, y| {
+            Rgba([((x * 40) % 255) as u8, ((y * 40) % 255) as u8, 200, alpha])
+        });
         let dynamic = DynamicImage::ImageRgba8(img);
         let mut out = Vec::new();
         match format {
@@ -413,7 +415,9 @@ mod tests {
         for format in [CanonicalImageFormat::Png, CanonicalImageFormat::WebP] {
             let source = fixture_image(format, 3, 3, true);
             let canonical = validate_and_reencode_image(&source).unwrap();
-            let decoded = image::load_from_memory(&canonical.bytes).unwrap().to_rgba8();
+            let decoded = image::load_from_memory(&canonical.bytes)
+                .unwrap()
+                .to_rgba8();
             // At least one pixel should retain non-opaque alpha from the source fixture.
             assert!(
                 decoded.pixels().any(|pixel| pixel.0[3] < 255),

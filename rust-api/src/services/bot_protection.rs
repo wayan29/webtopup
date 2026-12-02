@@ -8,7 +8,10 @@ pub const BOT_PROTECTION_UNAVAILABLE_MESSAGE: &str =
 
 pub fn kill_switch_enabled(raw: Option<&str>) -> bool {
     matches!(
-        raw.map(str::trim).unwrap_or_default().to_ascii_lowercase().as_str(),
+        raw.map(str::trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
         "1" | "true" | "yes"
     )
 }
@@ -66,7 +69,7 @@ pub trait TurnstileVerifier: Send + Sync {
         token: &str,
         remote_ip: Option<&str>,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>
+        Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>,
     >;
 }
 
@@ -92,7 +95,7 @@ impl TurnstileVerifier for CloudflareTurnstileVerifier {
         token: &str,
         remote_ip: Option<&str>,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>
+        Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>,
     > {
         let secret = secret.to_string();
         let token = token.to_string();
@@ -125,15 +128,19 @@ impl TurnstileVerifier for CloudflareTurnstileVerifier {
     }
 }
 
-fn status_message(status: axum::http::StatusCode, message: &'static str) -> axum::response::Response {
+fn status_message(
+    status: axum::http::StatusCode,
+    message: &'static str,
+) -> axum::response::Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
 
 pub fn reject_response(reject: BotProtectionReject) -> axum::response::Response {
     match reject {
-        BotProtectionReject::Required => {
-            status_message(axum::http::StatusCode::BAD_REQUEST, BOT_PROTECTION_FAILED_MESSAGE)
-        }
+        BotProtectionReject::Required => status_message(
+            axum::http::StatusCode::BAD_REQUEST,
+            BOT_PROTECTION_FAILED_MESSAGE,
+        ),
         BotProtectionReject::Unavailable => status_message(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             BOT_PROTECTION_UNAVAILABLE_MESSAGE,
@@ -143,9 +150,10 @@ pub fn reject_response(reject: BotProtectionReject) -> axum::response::Response 
 
 pub fn verify_error_response(error: TurnstileVerifyError) -> axum::response::Response {
     match error {
-        TurnstileVerifyError::Failed => {
-            status_message(axum::http::StatusCode::FORBIDDEN, BOT_PROTECTION_FAILED_MESSAGE)
-        }
+        TurnstileVerifyError::Failed => status_message(
+            axum::http::StatusCode::FORBIDDEN,
+            BOT_PROTECTION_FAILED_MESSAGE,
+        ),
         TurnstileVerifyError::Unavailable => status_message(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             BOT_PROTECTION_UNAVAILABLE_MESSAGE,
@@ -236,7 +244,13 @@ mod tests {
             Err(BotProtectionReject::Required)
         ));
         assert!(matches!(
-            evaluate_turnstile(true, "site", &"s".repeat(32), false, Some(&"x".repeat(2049))),
+            evaluate_turnstile(
+                true,
+                "site",
+                &"s".repeat(32),
+                false,
+                Some(&"x".repeat(2049))
+            ),
             Err(BotProtectionReject::Required)
         ));
     }
@@ -261,7 +275,7 @@ mod tests {
             token: &str,
             _remote_ip: Option<&str>,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>
+            Box<dyn std::future::Future<Output = Result<(), TurnstileVerifyError>> + Send + '_>,
         > {
             assert!(secret_is_configured(secret));
             assert!(!token.is_empty());
@@ -313,9 +327,17 @@ mod tests {
         enforce_turnstile(false, "site", &secret, false, None, None, &verifier)
             .await
             .expect("disabled skip");
-        enforce_turnstile(true, "site", &secret, true, Some("tok"), Some("1.1.1.1"), &verifier)
-            .await
-            .expect("kill switch skip");
+        enforce_turnstile(
+            true,
+            "site",
+            &secret,
+            true,
+            Some("tok"),
+            Some("1.1.1.1"),
+            &verifier,
+        )
+        .await
+        .expect("kill switch skip");
         assert_eq!(*verifier.called.lock().unwrap(), 0);
     }
 
@@ -325,17 +347,9 @@ mod tests {
             result: Ok(()),
             called: Mutex::new(0),
         };
-        let err = enforce_turnstile(
-            true,
-            "site",
-            &"s".repeat(32),
-            false,
-            None,
-            None,
-            &verifier,
-        )
-        .await
-        .expect_err("required");
+        let err = enforce_turnstile(true, "site", &"s".repeat(32), false, None, None, &verifier)
+            .await
+            .expect_err("required");
         let (status, body) = status_and_message(err).await;
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(body["message"], BOT_PROTECTION_FAILED_MESSAGE);
@@ -411,7 +425,8 @@ mod tests {
     #[tokio::test]
     async fn reject_messages_are_generic() {
         // inspect status + JSON message; do not include secret/token/cloudflare
-        let (status, body) = status_and_message(reject_response(BotProtectionReject::Required)).await;
+        let (status, body) =
+            status_and_message(reject_response(BotProtectionReject::Required)).await;
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(body["message"], BOT_PROTECTION_FAILED_MESSAGE);
 

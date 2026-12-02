@@ -11,7 +11,6 @@ pub(super) struct NormalizedGuestStatusPayload {
     pub(super) sn: Option<Option<String>>,
 }
 
-
 pub(super) fn normalize_guest_status_payload(
     payload: GuestStatusPayload,
 ) -> Result<NormalizedGuestStatusPayload, axum::response::Response> {

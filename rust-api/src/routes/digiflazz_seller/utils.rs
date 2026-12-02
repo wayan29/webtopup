@@ -141,4 +141,3 @@ pub(super) fn join_url(base_url: &str, path: &str) -> String {
 pub(super) fn normalize_url(value: String) -> String {
     value.trim_end_matches('/').to_string()
 }
-

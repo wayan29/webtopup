@@ -2,9 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use crate::services::managed_asset_registry::RegistryError;
-
+use serde::Serialize;
 
 const MANAGED_FOLDERS: &[&str] = &["icons", "covers", "popups", "instructions"];
 
@@ -135,9 +134,7 @@ pub fn normalize_managed_asset(
     }
 
     let filesystem_path = root.join(folder).join(filename);
-    let canonical_root = root
-        .canonicalize()
-        .unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let parent = filesystem_path
         .parent()
         .ok_or(ManagedAssetError::InvalidPath)?;
@@ -193,9 +190,11 @@ pub async fn managed_asset_exists(root: &Path, value: &str) -> Result<bool, Mana
         return Ok(true);
     };
     let managed = normalize_managed_asset(root, &folder, &filename)?;
-    Ok(tokio::task::spawn_blocking(move || managed.filesystem_path.is_file())
-        .await
-        .unwrap_or(false))
+    Ok(
+        tokio::task::spawn_blocking(move || managed.filesystem_path.is_file())
+            .await
+            .unwrap_or(false),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +276,9 @@ fn changed_cover_paths<'a>(changed_paths: &'a [&'a str]) -> Result<Vec<&'a str>,
         if trimmed.is_empty() {
             continue;
         }
-        let Ok((folder, _filename)) = crate::services::managed_asset_registry::canonical_managed_path(trimmed) else {
+        let Ok((folder, _filename)) =
+            crate::services::managed_asset_registry::canonical_managed_path(trimmed)
+        else {
             // Bundled and external values are not managed paths. A malformed `/uploads/...`
             // value is not silently ignored, however: callers must fail closed.
             if trimmed.starts_with("/uploads/") {
@@ -292,7 +293,6 @@ fn changed_cover_paths<'a>(changed_paths: &'a [&'a str]) -> Result<Vec<&'a str>,
     }
     Ok(result)
 }
-
 
 pub fn managed_asset_registry_unavailable_response() -> axum::response::Response {
     use axum::{response::IntoResponse, Json};
@@ -388,10 +388,7 @@ pub fn require_existing_managed_asset_sync(
 
 /// Axum response helper shared by writers.
 pub fn managed_asset_not_found_response() -> axum::response::Response {
-    use axum::{
-        response::IntoResponse,
-        Json,
-    };
+    use axum::{response::IntoResponse, Json};
     (
         axum::http::StatusCode::BAD_REQUEST,
         Json(serde_json::json!({
@@ -405,10 +402,7 @@ pub fn managed_asset_not_found_response() -> axum::response::Response {
 }
 
 /// Validate zero or more managed-or-external fields against the provided upload root.
-pub fn ensure_managed_fields(
-    root: &Path,
-    values: &[&str],
-) -> Result<(), axum::response::Response> {
+pub fn ensure_managed_fields(root: &Path, values: &[&str]) -> Result<(), axum::response::Response> {
     for value in values {
         if require_existing_managed_asset_sync(root, value).is_err() {
             return Err(managed_asset_not_found_response());
@@ -423,21 +417,32 @@ pub const ENSURE_MANAGED_FIELDS_SOURCE_INVENTORY: &[(&str, &str, ManagedFieldFol
     ("products", "icon", ManagedFieldFolderPolicy::Icons),
     ("categories", "icon", ManagedFieldFolderPolicy::Icons),
     ("operators", "icon", ManagedFieldFolderPolicy::Icons),
-    ("operators", "instructionImage", ManagedFieldFolderPolicy::Instructions),
+    (
+        "operators",
+        "instructionImage",
+        ManagedFieldFolderPolicy::Instructions,
+    ),
     ("producttypes", "icon", ManagedFieldFolderPolicy::Icons),
     ("producttypes", "cover", ManagedFieldFolderPolicy::Covers),
-    ("producttypes", "popupInfo.image", ManagedFieldFolderPolicy::Popups),
+    (
+        "producttypes",
+        "popupInfo.image",
+        ManagedFieldFolderPolicy::Popups,
+    ),
     ("paymentmethods", "icon", ManagedFieldFolderPolicy::Icons),
     ("paymentcategories", "icon", ManagedFieldFolderPolicy::Icons),
     ("settings", "favicon", ManagedFieldFolderPolicy::Icons),
     ("settings", "logo", ManagedFieldFolderPolicy::Icons),
-    ("settings", "popupBannerImage", ManagedFieldFolderPolicy::Popups),
+    (
+        "settings",
+        "popupBannerImage",
+        ManagedFieldFolderPolicy::Popups,
+    ),
     ("flashsales", "banner", ManagedFieldFolderPolicy::Covers),
     ("articles", "image", ManagedFieldFolderPolicy::Covers),
     ("rewards", "imageUrl", ManagedFieldFolderPolicy::Covers),
     ("sliders", "image", ManagedFieldFolderPolicy::Covers),
 ];
-
 
 fn is_safe_managed_filename(filename: &str) -> bool {
     if filename.is_empty()
@@ -461,11 +466,10 @@ mod tests {
 
     #[test]
     fn managed_field_folder_policy_rejects_wrong_managed_folder_but_allows_legacy_values() {
-        assert!(require_managed_folder(
-            "/uploads/icons/logo.png",
-            ManagedFieldFolderPolicy::Icons,
-        )
-        .is_ok());
+        assert!(
+            require_managed_folder("/uploads/icons/logo.png", ManagedFieldFolderPolicy::Icons,)
+                .is_ok()
+        );
         assert_eq!(
             require_managed_folder(
                 "/uploads/covers/banner.webp",
@@ -480,8 +484,14 @@ mod tests {
         )
         .is_ok());
         assert!(require_managed_folder("", ManagedFieldFolderPolicy::Icons).is_ok());
-        assert!(require_managed_folder("/danayasa-logo.svg", ManagedFieldFolderPolicy::Icons).is_ok());
-        assert!(require_managed_folder("https://cdn.example/logo.png", ManagedFieldFolderPolicy::Icons).is_ok());
+        assert!(
+            require_managed_folder("/danayasa-logo.svg", ManagedFieldFolderPolicy::Icons).is_ok()
+        );
+        assert!(require_managed_folder(
+            "https://cdn.example/logo.png",
+            ManagedFieldFolderPolicy::Icons
+        )
+        .is_ok());
     }
 
     #[test]
@@ -559,7 +569,10 @@ mod tests {
             None,
         );
         assert_eq!(
-            effectively_changed_cover_path(Some("/uploads/icons/old.png"), "/uploads/icons/new.png"),
+            effectively_changed_cover_path(
+                Some("/uploads/icons/old.png"),
+                "/uploads/icons/new.png"
+            ),
             None,
         );
         assert_eq!(effectively_changed_cover_path(None, ""), None);
@@ -575,7 +588,10 @@ mod tests {
             "/uploads/covers/other.webp",
         ])
         .unwrap();
-        assert_eq!(paths, vec!["/uploads/covers/banner.webp", "/uploads/covers/other.webp"]);
+        assert_eq!(
+            paths,
+            vec!["/uploads/covers/banner.webp", "/uploads/covers/other.webp"]
+        );
     }
 
     #[test]
@@ -633,7 +649,15 @@ mod tests {
     #[test]
     fn normalize_rejects_path_traversal_and_unsafe_names() {
         let root = temp_root();
-        for name in ["", ".", "..", "../x.png", "x\\y.png", "%2fetc.png", "%5cetc.png"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../x.png",
+            "x\\y.png",
+            "%2fetc.png",
+            "%5cetc.png",
+        ] {
             assert!(
                 normalize_managed_asset(&root, "icons", name).is_err(),
                 "{name}"
@@ -685,7 +709,10 @@ mod tests {
 
     #[test]
     fn settings_image_keys_are_closed() {
-        assert_eq!(SETTINGS_IMAGE_KEYS, &["favicon", "logo", "popupBannerImage"]);
+        assert_eq!(
+            SETTINGS_IMAGE_KEYS,
+            &["favicon", "logo", "popupBannerImage"]
+        );
     }
 
     #[tokio::test]
@@ -693,9 +720,11 @@ mod tests {
         let root = temp_root();
         assert!(require_existing_managed_asset(&root, "").await.is_ok());
         assert!(require_existing_managed_asset(&root, "📦").await.is_ok());
-        assert!(require_existing_managed_asset(&root, "https://cdn.invalid/x.png")
-            .await
-            .is_ok());
+        assert!(
+            require_existing_managed_asset(&root, "https://cdn.invalid/x.png")
+                .await
+                .is_ok()
+        );
         assert!(require_existing_managed_asset(&root, "/danayasa-logo.svg")
             .await
             .is_ok());
@@ -709,9 +738,11 @@ mod tests {
 
         let existing = root.join("icons").join("present.png");
         std::fs::write(&existing, b"x").unwrap();
-        assert!(require_existing_managed_asset(&root, "/uploads/icons/present.png")
-            .await
-            .is_ok());
+        assert!(
+            require_existing_managed_asset(&root, "/uploads/icons/present.png")
+                .await
+                .is_ok()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

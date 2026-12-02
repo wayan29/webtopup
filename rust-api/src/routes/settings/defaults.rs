@@ -7,10 +7,7 @@ pub fn default_site_settings() -> Map<String, Value> {
             "title".to_string(),
             json!("Danayasa - Top Up Game Termurah"),
         ),
-        (
-            "favicon".to_string(),
-            json!("/danayasa-favicon.svg"),
-        ),
+        ("favicon".to_string(), json!("/danayasa-favicon.svg")),
         ("logo".to_string(), json!("/danayasa-logo.svg")),
         (
             "description".to_string(),
