@@ -19,6 +19,16 @@ use crate::{
 
 use super::*;
 
+const GUEST_SUMMARY_SQL: &str =
+    "SELECT COUNT(*) total, COALESCE(SUM(total_amount), 0)::bigint amount_total, \
+    COUNT(*) FILTER (WHERE payment_status='waiting_payment') waiting_payment, \
+    COUNT(*) FILTER (WHERE payment_status='paid') paid, \
+    COUNT(*) FILTER (WHERE payment_status='expired') expired, \
+    COUNT(*) FILTER (WHERE payment_status='cancelled') cancelled, \
+    COUNT(*) FILTER (WHERE transaction_status='processing') processing, \
+    COUNT(*) FILTER (WHERE transaction_status='success') success, \
+    COUNT(*) FILTER (WHERE transaction_status='failed') failed FROM guest_transactions";
+
 pub async fn admin_list(
     headers: axum::http::HeaderMap,
     State(state): State<Arc<AppState>>,
@@ -42,20 +52,12 @@ pub async fn admin_list(
         .into_iter()
         .map(guest_transaction_item_from_row)
         .collect::<Vec<_>>();
-    let summary_row=sqlx::query("SELECT COUNT(*) total,COALESCE(SUM(total_amount),0) amount_total,COUNT(*) FILTER(WHERE payment_status='waiting_payment') waiting_payment,COUNT(*) FILTER(WHERE payment_status='paid') paid,COUNT(*) FILTER(WHERE payment_status='expired') expired,COUNT(*) FILTER(WHERE payment_status='cancelled') cancelled,COUNT(*) FILTER(WHERE transaction_status='processing') processing,COUNT(*) FILTER(WHERE transaction_status='success') success,COUNT(*) FILTER(WHERE transaction_status='failed') failed FROM guest_transactions").fetch_one(&state.pg_pool).await;
-    let summary = match summary_row {
-        Ok(row) => GuestTransactionsSummary {
-            total: row.get("total"),
-            amount_total: row.get("amount_total"),
-            waiting_payment: row.get("waiting_payment"),
-            paid: row.get("paid"),
-            expired: row.get("expired"),
-            cancelled: row.get("cancelled"),
-            processing: row.get("processing"),
-            success: row.get("success"),
-            failed: row.get("failed"),
-        },
-        Err(_) => GuestTransactionsSummary::default(),
+    let summary = match sqlx::query_as::<_, GuestTransactionsSummary>(GUEST_SUMMARY_SQL)
+        .fetch_one(&state.pg_pool)
+        .await
+    {
+        Ok(summary) => summary,
+        Err(_) => return internal_error(),
     };
     Json(GuestTransactionsResponse {
         items,
@@ -225,4 +227,39 @@ pub async fn update_status_admin(
         Err(_) => return internal_error(),
     }
     Json(json!({"message":"Status transaksi guest diperbarui","transaction":{"_id":transaction_id.to_string(),"transactionStatus":normalized.transaction_status}})).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+    async fn guest_summary_decodes_empty_and_populated_bigint_amounts() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE guest_transactions (total_amount bigint, payment_status text, transaction_status text)")
+            .execute(&pool).await.unwrap();
+        let summary = sqlx::query_as::<_, GuestTransactionsSummary>(GUEST_SUMMARY_SQL)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(summary.total, 0);
+        assert_eq!(summary.amount_total, 0);
+        sqlx::query("INSERT INTO guest_transactions VALUES (3000000000, 'paid', 'success'), (7, 'waiting_payment', 'pending')")
+            .execute(&pool).await.unwrap();
+        let summary = sqlx::query_as::<_, GuestTransactionsSummary>(GUEST_SUMMARY_SQL)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(summary.total, 2);
+        assert_eq!(summary.amount_total, 3000000007);
+        assert_eq!(summary.paid, 1);
+        assert_eq!(summary.waiting_payment, 1);
+        assert_eq!(summary.success, 1);
+        pool.close().await;
+    }
 }

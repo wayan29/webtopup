@@ -77,7 +77,7 @@ pub(super) struct GuestTransactionsMeta {
     pub(super) total_pages: i64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub(super) struct GuestTransactionsSummary {
     pub(super) total: i64,
     #[serde(rename = "amountTotal")]
