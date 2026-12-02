@@ -19,6 +19,8 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::public_api::Upstream;
+#[path = "account.rs"]
+mod account;
 #[path = "auth_limit.rs"]
 mod limit;
 
@@ -33,6 +35,7 @@ struct Settings {
     limiter: limit::Limiter,
     secure: bool,
     trust_local_proxy: bool,
+    step_up_key: jsonwebtoken::DecodingKey,
 }
 
 impl Config {
@@ -92,6 +95,14 @@ impl Config {
             )?,
             secure: mode == "production",
             trust_local_proxy: env::var("GATEWAY_TRUST_LOCAL_PROXY").as_deref() == Ok("true"),
+            step_up_key: {
+                let secret = env::var("JWT_SECRET")?;
+                anyhow::ensure!(
+                    secret.trim().len() >= 32,
+                    "JWT_SECRET requires at least 32 characters"
+                );
+                jsonwebtoken::DecodingKey::from_secret(secret.trim().as_bytes())
+            },
         }))))
     }
 }
@@ -135,6 +146,7 @@ pub(super) fn router(config: Config) -> Router {
             }),
         );
     }
+    router = account::routes(router);
     router
         .method_not_allowed_fallback(super::api_not_found)
         .with_state(config)
@@ -597,6 +609,9 @@ mod tests {
             .unwrap(),
             secure: true,
             trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(
+                b"fixture-jwt-secret-only-for-local-tests",
+            ),
         }));
         let mut headers = HeaderMap::new();
         headers.insert(
