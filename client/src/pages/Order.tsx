@@ -711,6 +711,13 @@ export default function Order() {
     const helperTextClass = 'text-xs ui-text-muted';
     const inputClass = 'w-full rounded-[20px] border ui-border ui-shell px-4 py-3 ui-text placeholder-[var(--ui-text-muted)] outline-none transition focus:border-orange-500 focus:ring-4 focus:ring-orange-500/20';
 
+    const openPaymentStatus = () => {
+        if (!paymentInfo) return;
+        navigate(`/check-transaction?invoice=${encodeURIComponent(paymentInfo.invoiceNumber)}`, {
+            state: { whatsapp: whatsapp.trim() },
+        });
+    };
+
 
 
     if (loading) {
@@ -1452,7 +1459,7 @@ export default function Order() {
                                 {whatsapp.trim() && (
                                     <button
                                         type="button"
-                                        onClick={() => navigate(`/check-transaction?invoice=${encodeURIComponent(paymentInfo.invoiceNumber)}&whatsapp=${encodeURIComponent(whatsapp.trim())}`)}
+                                        onClick={openPaymentStatus}
                                         className="mt-3 inline-flex items-center justify-center rounded-lg border ui-border ui-panel-muted px-3 py-2 text-xs font-medium ui-accent-text hover:bg-[var(--ui-card-muted)]/80"
                                     >
                                         Cek status transaksi
@@ -1558,7 +1565,7 @@ export default function Order() {
                                     Kembali
                                 </button>
                                 <button
-                                    onClick={() => navigate(`/check-transaction?invoice=${encodeURIComponent(paymentInfo.invoiceNumber)}&whatsapp=${encodeURIComponent(whatsapp.trim())}`)}
+                                    onClick={openPaymentStatus}
                                     className="flex-1 rounded-xl ui-accent-solid py-3 font-medium shadow-lg shadow-orange-500/20 transition hover:brightness-105"
                                 >
                                     Cek Status
