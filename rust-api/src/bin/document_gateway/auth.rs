@@ -474,7 +474,21 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
     let csrf_token = fields.remove("csrfToken");
     let has_challenge =
         fields.contains_key("requiresTwoFactor") || fields.contains_key("requiresDeviceSelection");
-    if status.is_success() && action != Action::Logout {
+    if status.is_success() && action == Action::Logout {
+        for key in [
+            "refreshToken",
+            "recoveryToken",
+            "refreshCookieMaxAgeSeconds",
+            "recoveryCookieMaxAgeSeconds",
+            "csrfToken",
+        ] {
+            fields.remove(key);
+        }
+        let mut response = reply(status, Value::Object(fields));
+        clear(&mut response, secure);
+        return response;
+    }
+    if status.is_success() {
         if has_challenge {
             if matches!(action, Action::Refresh | Action::Unlock)
                 || action.is_two_factor_change()
@@ -656,6 +670,55 @@ mod tests {
         }
         task.abort();
     }
+    #[tokio::test]
+    async fn logout_clears_cookies_even_when_upstream_returns_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/logout",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "refreshToken": "replacement-refresh",
+                    "recoveryToken": "replacement-recovery",
+                    "refreshCookieMaxAgeSeconds": 3600,
+                    "csrfToken": "replacement-csrf"
+                }))
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let upstream = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base}/logout"))
+            .send()
+            .await
+            .unwrap();
+        let response = read_response(upstream, Action::Logout, false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<_> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(cookies.len(), 3);
+        assert!(cookies.iter().all(|value| value.contains("Max-Age=0")));
+        assert!(cookies.iter().all(|value| {
+            let pair = value.split(';').next().unwrap();
+            pair.ends_with('=')
+        }));
+        assert!(cookies
+            .iter()
+            .all(|value| !value.contains("replacement-")));
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["ok"], true);
+        assert!(body.get("refreshToken").is_none());
+        task.abort();
+    }
+
 
     #[tokio::test]
     async fn session_admission_checks_cookie_pair_origin_csrf_and_redis() {
