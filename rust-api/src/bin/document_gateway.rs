@@ -1,0 +1,417 @@
+use std::{env, net::Ipv4Addr, path::PathBuf, sync::OnceLock};
+
+use axum::{
+    extract::{Request, State},
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use regex::RegexSet;
+use serde_json::json;
+use tower_http::services::{ServeDir, ServeFile};
+
+#[path = "document_gateway/auth.rs"]
+mod auth;
+#[path = "document_gateway/public_api.rs"]
+mod public_api;
+
+const CSP: &str = concat!(
+    "default-src 'self';style-src 'self' 'unsafe-inline';",
+    "script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/;",
+    "frame-src 'self' https://challenges.cloudflare.com;",
+    "connect-src 'self' https://challenges.cloudflare.com https://cloudflareinsights.com;",
+    "img-src 'self' data:;font-src 'self';base-uri 'self';form-action 'self';frame-ancestors 'self';object-src 'none'"
+);
+
+fn known_document(path: &str) -> bool {
+    static ROUTES: OnceLock<RegexSet> = OnceLock::new();
+    // Keep this contract aligned with client/src/App.tsx and the Bun gateway during migration.
+    ROUTES.get_or_init(|| RegexSet::new([
+        r"^/$", r"^/products/?$", r"^/order(?:/[^/]+){0,2}/?$", r"^/check-transaction/?$",
+        r"^/leaderboard/?$", r"^/articles(?:/[^/]+)?/?$",
+        r"^/(?:login|staff/login|register)/?$",
+        r"^/(?:deposit|redeem-voucher|credits|transactions|mutations|reports|settings|account|security/sessions)/?$",
+        r"^/dashboard(?:/(?:history|mutation|report|deposit|check-transaction))?/?$",
+        r"^/admin(?:/(?:dashboard|sales-report|promo-report|notifications|vendors|vendor-health|rewards|deposits|products|catalog-audit|product-categories|product-operators(?:/(?:create|edit/[^/]+))?|product-types(?:/(?:create|edit/[^/]+))?|payment-categories|payment-methods|sliders|addons(?:/(?:digiflazz|digiflazz-seller-center|digiflazz-seller|irs-seller|tokovoucher))?|margins|site-config|transactions(?:/(?:manual|guest))?|users|vouchers|teams|audit-logs|security(?:/sessions)?|profile|validation|flash-sales))?/?$",
+    ]).expect("valid SPA route patterns")).is_match(path)
+}
+
+async fn document(State(mut index): State<ServeFile>, mut request: Request) -> Response {
+    let path = request.uri().path();
+    let known = known_document(path);
+    if !known && path.contains('.') {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
+
+    if !known {
+        // A missing document must remain a 404 even when the browser cached the SPA shell.
+        for name in [
+            header::RANGE,
+            header::IF_MATCH,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+            header::IF_UNMODIFIED_SINCE,
+        ] {
+            request.headers_mut().remove(name);
+        }
+    }
+    if request.method() != Method::HEAD {
+        *request.method_mut() = Method::GET;
+    }
+    let Ok(mut response) = index.try_call(request).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if response.status() == StatusCode::OK {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        if !known {
+            *response.status_mut() = StatusCode::NOT_FOUND;
+        }
+    }
+    response.into_response()
+}
+
+async fn api_not_found() -> Response {
+    let mut response = (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("cdn-cache-control"),
+                "no-store",
+            ),
+            (
+                header::HeaderName::from_static("surrogate-control"),
+                "no-store",
+            ),
+        ],
+        Json(json!({"message": "API route not found"})),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response
+}
+
+async fn missing_asset() -> impl IntoResponse {
+    (StatusCode::NOT_FOUND, "Not found")
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    for (name, value) in [
+        ("content-security-policy", CSP),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=(self)",
+        ),
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "SAMEORIGIN"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn router(
+    client_dist: PathBuf,
+    uploads: PathBuf,
+    upstream: public_api::Upstream,
+    auth: Option<auth::Config>,
+) -> Router {
+    let index = ServeFile::new(client_dist.join("index.html"));
+    let document_fallback = Router::new().fallback(document).with_state(index);
+    let asset_fallback: Router = Router::new().fallback(missing_asset);
+    let api: Router = Router::new().fallback(api_not_found);
+    let mut public_api = public_api::router(upstream);
+    if let Some(auth) = auth {
+        public_api = public_api.merge(auth::router(auth));
+    }
+    let public_api = public_api.fallback(api_not_found);
+    Router::new()
+        // Reserve both namespaces rather than forwarding arbitrary paths to the private Rust API.
+        .nest("/api", api.clone())
+        .nest("/api/v2", public_api)
+        .nest("/v1", api)
+        .nest_service(
+            "/uploads",
+            ServeDir::new(uploads)
+                .append_index_html_on_directories(false)
+                .fallback(asset_fallback),
+        )
+        .fallback_service(
+            ServeDir::new(client_dist)
+                .append_index_html_on_directories(false)
+                .fallback(document_fallback)
+                .call_fallback_on_method_not_allowed(true),
+        )
+        .layer(middleware::from_fn(security_headers))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let dist = PathBuf::from(
+        env::var_os("GATEWAY_CLIENT_DIST")
+            .ok_or_else(|| anyhow::anyhow!("GATEWAY_CLIENT_DIST is required"))?,
+    );
+    let uploads = PathBuf::from(
+        env::var_os("GATEWAY_UPLOAD_DIR")
+            .ok_or_else(|| anyhow::anyhow!("GATEWAY_UPLOAD_DIR is required"))?,
+    );
+    anyhow::ensure!(
+        dist.join("index.html").is_file(),
+        "GATEWAY_CLIENT_DIST must contain index.html"
+    );
+    anyhow::ensure!(uploads.is_dir(), "GATEWAY_UPLOAD_DIR must be a directory");
+    let upstream = public_api::Upstream::new(
+        &env::var("API_V2_UPSTREAM_URL")?,
+        &env::var("API_V2_PROXY_SECRET")?,
+    )?;
+    let port = env::var("GATEWAY_DOCUMENT_PORT")
+        .unwrap_or_else(|_| "19013".into())
+        .parse::<u16>()?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    eprintln!(
+        "Axum document gateway listening on http://{}",
+        listener.local_addr()?
+    );
+    let auth = auth::Config::from_env(upstream.clone())?;
+    let app = router(dist, uploads, upstream, auth);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+
+    async fn bind() -> tokio::net::TcpListener {
+        tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn catalog_and_content_reads_preserve_paths_and_revalidation() {
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().fallback(|request: Request| async move {
+            let uri = request.uri();
+            let etag = [("etag", "\"public-v2\"")];
+            if request
+                .headers()
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|value| value == "\"public-v2\"")
+            {
+                return (StatusCode::NOT_MODIFIED, etag).into_response();
+            }
+            (etag, Json(json!({"target": uri.to_string()}))).into_response()
+        });
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in [
+            "categories/fixture",
+            "operators/fixture",
+            "product-types/fixture",
+            "products/fixture",
+            "products?search=a%2Bb",
+            "articles",
+            "articles/panduan-%E2%98%95?lang=id",
+            "payment-methods",
+            "payment-categories",
+            "flash-sales/active",
+            "flash-sales/price/fixture",
+            "rewards",
+            "rewards/fixture",
+            "settings/public",
+            "sliders",
+        ] {
+            let response = client.get(format!("{base}/{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap(),
+                json!({"target": format!("/v2/{path}")})
+            );
+        }
+        for path in ["settings/public", "sliders"] {
+            let response = client
+                .get(format!("{base}/{path}"))
+                .header(header::IF_NONE_MATCH, "\"public-v2\"")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+            assert_eq!(response.headers()[header::ETAG], "\"public-v2\"");
+            assert!(response.bytes().await.unwrap().is_empty());
+        }
+        for (method, path) in [
+            (Method::POST, "articles"),
+            (Method::PUT, "products/fixture"),
+            (Method::GET, "products/admin/all"),
+            (Method::GET, "payment-methods/active"),
+            (Method::GET, "leaderboard"),
+            (Method::GET, "articles/one%2Ftwo"),
+            (Method::GET, "articles/one%252Ftwo"),
+        ] {
+            let response = client
+                .request(method, format!("{base}/{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn public_reads_preserve_contract_without_forwarding_credentials_or_other_routes() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new()
+            .route(
+                "/health",
+                get(|| async { Json(json!({"status": "ok", "service": "internal"})) }),
+            )
+            .route(
+                "/v2/ping",
+                get(|| async { Json(json!({"ok": true, "runtime": "internal"})) }),
+            )
+            .route("/v2/operators", get(|| async { Json(json!([])) }))
+            .route(
+                "/v2/product-types",
+                get(|| async { (StatusCode::BAD_REQUEST, "private parser details") }),
+            )
+            .route(
+                "/v2/categories",
+                get(|request: Request| async move {
+                    let headers = request.headers();
+                    assert_eq!(headers["x-api-v2-proxy-secret"], SECRET);
+                    assert_eq!(headers["x-webtopup-correlation-id"].as_bytes().len(), 32);
+                    assert!(!headers.contains_key("x-webtopup-user-id"));
+                    assert!(!headers.contains_key("authorization"));
+                    assert!(!headers.contains_key("cookie"));
+                    assert_eq!(request.uri().query(), Some("limit=2&search=a%2Bb"));
+                    if headers
+                        .get("if-none-match")
+                        .is_some_and(|value| value == "\"catalog\"")
+                    {
+                        return (StatusCode::NOT_MODIFIED, [("etag", "\"catalog\"")])
+                            .into_response();
+                    }
+                    (
+                        [
+                            ("etag", "\"catalog\""),
+                            ("cache-control", "public, max-age=60"),
+                        ],
+                        Json(json!([])),
+                    )
+                        .into_response()
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (path, body) in [
+            ("health", json!({"status": "ok"})),
+            ("ping", json!({"ok": true})),
+            ("operators", json!([])),
+        ] {
+            let response = client.get(format!("{base}/{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.json::<serde_json::Value>().await.unwrap(), body);
+        }
+        let catalog = format!("{base}/categories?limit=2&search=a%2Bb");
+        let response = client.get(&catalog).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["etag"], "\"catalog\"");
+        let response = client
+            .get(&catalog)
+            .header("if-none-match", "\"catalog\"")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        let response = client.head(&catalog).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.bytes().await.unwrap().is_empty());
+        let response = client
+            .get(&catalog)
+            .header("authorization", "Bearer fixture")
+            .header("cookie", "wb_refresh=fixture")
+            .header("x-webtopup-user-id", "fixture")
+            .header("x-api-v2-proxy-secret", "discarded")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(!response.headers().contains_key("etag"));
+        let response = client
+            .get(format!("{base}/product-types"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"message":"Invalid request"})
+        );
+        for (method, path) in [
+            (Method::POST, "health"),
+            (Method::GET, "categories/admin/all"),
+            (Method::GET, "auth/session-presence"),
+        ] {
+            let response = client
+                .request(method, format!("{base}/{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap(),
+                json!({"message":"API route not found"})
+            );
+        }
+        source_task.abort();
+        let _ = source_task.await;
+        let response = client.get(format!("{base}/health")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        edge_task.abort();
+    }
+}
