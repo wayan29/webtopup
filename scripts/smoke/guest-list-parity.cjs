@@ -46,6 +46,39 @@ const dashboard=await login('dashboard');
 const deposits=await login('deposits');
 const productViewer=denied;
 const axumHeaders = {'x-api-v2-proxy-secret':env.API_V2_PROXY_SECRET,authorization:`Bearer ${dashboard}`};
+const memberLoginHeaders = {'x-api-v2-proxy-secret':env.API_V2_PROXY_SECRET,'content-type':'application/json'};
+const memberLoginResponse = await fetch(axumApi+'/v2/auth/member/login',{method:'POST',headers:memberLoginHeaders,body:JSON.stringify({email:'giveaway-member@fixture.test',password})});
+const memberLogin = await memberLoginResponse.json();a.equal(memberLoginResponse.status,200,JSON.stringify(memberLogin));a.ok(memberLogin.accessToken);
+const rewardSqlMemberToken=memberLogin.accessToken;
+const rewardSqlMemberId=String((await db.query("select id from users where email='giveaway-member@fixture.test'")).rows[0].id);
+const rewardSqlForeignRef='00000000-0000-0000-0000-000000000001';
+const rewardSqlPaths=['/v2/rewards/sql','/v2/rewards/sql/claim','/v2/rewards/sql/refund','/v2/rewards/sql/delete'];
+for(const path of rewardSqlPaths){
+  const response=await fetch(axumApi+path,{method:'POST',headers:{...memberLoginHeaders},body:'{}',signal:AbortSignal.timeout(5000)});
+  a.equal(response.status,401,`rewards/sql ${path} unauthenticated: ${await response.text()}`);
+}
+const rewardSqlClaimBody=JSON.stringify({userRef:rewardSqlForeignRef,rewardId:999999,claimKey:'smoke-auth'});
+const rewardSqlRefundBody=JSON.stringify({userRef:rewardSqlForeignRef,claimKey:'smoke-auth'});
+for(const [path,body] of [['/v2/rewards/sql/claim',rewardSqlClaimBody],['/v2/rewards/sql/refund',rewardSqlRefundBody]]){
+  const response=await fetch(axumApi+path,{method:'POST',headers:{...memberLoginHeaders,authorization:`Bearer ${rewardSqlMemberToken}`},body,signal:AbortSignal.timeout(5000)});
+  a.equal(response.status,403,`rewards/sql ${path} identity mismatch: ${await response.text()}`);
+}
+for(const path of ['/v2/rewards/sql','/v2/rewards/sql/delete']){
+  const response=await fetch(axumApi+path,{method:'POST',headers:{...memberLoginHeaders,authorization:`Bearer ${rewardSqlMemberToken}`},body:'{}',signal:AbortSignal.timeout(5000)});
+  a.equal(response.status,403,`rewards/sql ${path} member permission: ${await response.text()}`);
+}
+const rewardSqlStaffBody=JSON.stringify({});
+for(const path of ['/v2/rewards/sql','/v2/rewards/sql/delete']){
+  const response=await fetch(axumApi+path,{method:'POST',headers:{...memberLoginHeaders,authorization:`Bearer ${manual}`},body:rewardSqlStaffBody,signal:AbortSignal.timeout(5000)});
+  a.equal(response.status,400,`rewards/sql ${path} staff invalid payload: ${await response.text()}`);
+}
+const rewardSqlOwnClaimBody=JSON.stringify({userRef:rewardSqlMemberId,rewardId:999999,claimKey:'smoke-auth'});
+const rewardSqlOwnRefundBody=JSON.stringify({userRef:rewardSqlMemberId,claimKey:'smoke-auth'});
+for(const [path,body] of [['/v2/rewards/sql/claim',rewardSqlOwnClaimBody],['/v2/rewards/sql/refund',rewardSqlOwnRefundBody]]){
+  const response=await fetch(axumApi+path,{method:'POST',headers:{...memberLoginHeaders,authorization:`Bearer ${rewardSqlMemberToken}`},body,signal:AbortSignal.timeout(5000)});
+  a.equal(response.status,404,`rewards/sql ${path} authenticated missing reward: ${await response.text()}`);
+}
+if(process.env.REWARDS_SQL_AUTH_ONLY==='1'){console.log('rewards/sql auth smoke passed');return;}
 const giveawayListUrl='/vouchers/giveaways?page=1&limit=30';
 const directListResponse=await fetch(axumApi+`/v2${giveawayListUrl}`,{headers:axumHeaders,signal:AbortSignal.timeout(5000)});
 a.equal(directListResponse.status,200);

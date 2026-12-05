@@ -156,3 +156,4 @@ Use this checklist before moving any deferlist endpoint to Rust v2. Each endpoin
 - 2FA setup/confirm/disable, session revoke, and team reset 2FA require threat-model review before migration.
 - Verify token/session invalidation semantics, rate limits, recovery paths, and audit log parity.
 - Smoke strategy: use a disposable staff/member account and restore 2FA/session state after the run.
+

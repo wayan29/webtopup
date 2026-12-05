@@ -36,4 +36,4 @@ export PGHOST=127.0.0.1 PGPORT="$(docker port "$pg" 5432/tcp | cut -d: -f2)" PGU
 mkdir -p "$tmp/tools/postgres-migration" "$tmp/server" "$tmp/uploads"; ln -s "$root/server/node_modules" "$tmp/server/node_modules"; cp "$candidate/tools/postgres-migration/migrate.mjs" "$tmp/tools/postgres-migration/"
 cd "$tmp"
 env -i PATH="$PATH" PGHOST="$PGHOST" PGPORT="$PGPORT" PGUSER="$PGUSER" PGPASSWORD="$PGPASSWORD" PGDATABASE="$PGDATABASE" MIGRATION_DATABASE="$PGDATABASE" node tools/postgres-migration/migrate.mjs --directory "$candidate/rust-api/migrations" >migrate.log || { tail migrate.log; exit 1; }
-env -i PATH="$PATH" FIXTURE_BIN="$FIXTURE_BIN" FIXTURE_ROOT="$root" REDIS_URL="redis://$(docker port "$rd" 6379/tcp)/0" DATABASE_URL="postgres://postgres:fixture@127.0.0.1:$PGPORT/$PGDATABASE" node "$root/scripts/smoke/guest-list-parity.cjs"
+env -i PATH="$PATH" FIXTURE_BIN="$FIXTURE_BIN" FIXTURE_ROOT="$root" REDIS_URL="redis://$(docker port "$rd" 6379/tcp)/0" DATABASE_URL="postgres://postgres:fixture@127.0.0.1:$PGPORT/$PGDATABASE" REWARDS_SQL_AUTH_ONLY="${REWARDS_SQL_AUTH_ONLY:-}" node "$root/scripts/smoke/guest-list-parity.cjs"

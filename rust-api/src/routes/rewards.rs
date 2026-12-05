@@ -7,7 +7,10 @@ use axum::{
 };
 use sqlx::Row;
 
-use crate::{security::ErrorResponse, state::AppState};
+use crate::{
+    security::{require_sql_permission, require_sql_user, ErrorResponse},
+    state::AppState,
+};
 
 mod mappers;
 mod points;
@@ -419,7 +422,14 @@ fn unavailable() -> Response {
     )
         .into_response()
 }
-pub async fn sql_create_reward(Json(payload): Json<serde_json::Value>) -> Response {
+pub async fn sql_create_reward(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageProducts").await {
+        return response;
+    }
     let Some(name) = payload.get("name").and_then(serde_json::Value::as_str) else {
         return status_message(
             axum::http::StatusCode::BAD_REQUEST,
@@ -462,13 +472,33 @@ pub async fn sql_create_reward(Json(payload): Json<serde_json::Value>) -> Respon
     }
 }
 
-pub async fn sql_claim_reward(Json(payload): Json<serde_json::Value>) -> Response {
+pub async fn sql_claim_reward(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let actor = match require_sql_user(&headers, &state).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if actor.role != "member" {
+        return status_message(
+            axum::http::StatusCode::FORBIDDEN,
+            "Reward claim requires a member account",
+        );
+    }
     let Some(user_ref) = payload.get("userRef").and_then(serde_json::Value::as_str) else {
         return status_message(
             axum::http::StatusCode::BAD_REQUEST,
             "Reward user is required",
         );
     };
+    if user_ref != actor.id.to_string() {
+        return status_message(
+            axum::http::StatusCode::FORBIDDEN,
+            "Reward user must match the authenticated member",
+        );
+    }
     let Some(reward_id) = payload.get("rewardId").and_then(serde_json::Value::as_i64) else {
         return status_message(axum::http::StatusCode::BAD_REQUEST, "Reward id is required");
     };
@@ -501,13 +531,33 @@ pub async fn sql_claim_reward(Json(payload): Json<serde_json::Value>) -> Respons
     }
 }
 
-pub async fn sql_refund_reward(Json(payload): Json<serde_json::Value>) -> Response {
+pub async fn sql_refund_reward(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let actor = match require_sql_user(&headers, &state).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if actor.role != "member" {
+        return status_message(
+            axum::http::StatusCode::FORBIDDEN,
+            "Reward refund requires a member account",
+        );
+    }
     let Some(user_ref) = payload.get("userRef").and_then(serde_json::Value::as_str) else {
         return status_message(
             axum::http::StatusCode::BAD_REQUEST,
             "Reward user is required",
         );
     };
+    if user_ref != actor.id.to_string() {
+        return status_message(
+            axum::http::StatusCode::FORBIDDEN,
+            "Reward user must match the authenticated member",
+        );
+    }
     let Some(claim_key) = payload.get("claimKey").and_then(serde_json::Value::as_str) else {
         return status_message(
             axum::http::StatusCode::BAD_REQUEST,
@@ -531,7 +581,14 @@ pub async fn sql_refund_reward(Json(payload): Json<serde_json::Value>) -> Respon
     }
 }
 
-pub async fn sql_delete_reward(Json(payload): Json<serde_json::Value>) -> Response {
+pub async fn sql_delete_reward(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageProducts").await {
+        return response;
+    }
     let Some(reward_id) = payload.get("rewardId").and_then(serde_json::Value::as_i64) else {
         return status_message(axum::http::StatusCode::BAD_REQUEST, "Reward id is required");
     };
