@@ -111,6 +111,7 @@ impl Config {
 enum Action {
     Member,
     Staff,
+    Register,
     TwoFactor,
     Device,
     Refresh,
@@ -124,6 +125,7 @@ impl Action {
         match self {
             Self::Member => "/auth/member/login",
             Self::Staff => "/auth/staff/login",
+            Self::Register => "/auth/register",
             Self::TwoFactor => "/auth/2fa/login-verify",
             Self::Device => "/auth/device-selection",
             Self::Refresh => "/auth/refresh",
@@ -144,6 +146,7 @@ pub(super) fn router(config: Config) -> Router {
     for action in [
         Action::Member,
         Action::Staff,
+        Action::Register,
         Action::TwoFactor,
         Action::Device,
         Action::Refresh,
@@ -343,7 +346,7 @@ async fn handle(config: Config, request: Request, action: Action) -> Response {
         Ok(value) => value,
         Err(_) => return message(StatusCode::BAD_REQUEST, "Bad Request"),
     };
-    if matches!(action, Action::Member | Action::Staff) && !valid_login(&payload) {
+    if matches!(action, Action::Member | Action::Staff | Action::Register) && !valid_login(&payload) {
         return invalid_payload();
     }
     let refresh = cookie(&parts.headers, refresh_name).filter(|v| !v.is_empty());
@@ -539,7 +542,7 @@ async fn read_response(mut upstream: reqwest::Response, action: Action, secure: 
             return invalid_upstream();
         }
         let role = fields.get("user").and_then(|value| value["role"].as_str());
-        if (action == Action::Member && role != Some("member"))
+        if ((action == Action::Member || action == Action::Register) && role != Some("member"))
             || (action == Action::Staff && !matches!(role, Some("owner" | "admin" | "cs")))
         {
             return invalid_upstream();
@@ -718,6 +721,48 @@ mod tests {
         assert!(body.get("refreshToken").is_none());
         task.abort();
     }
+    #[tokio::test]
+    async fn register_installs_member_cookies_without_leaking_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/register",
+            get(|| async {
+                Json(json!({
+                    "accessToken": "access",
+                    "refreshToken": "new-refresh",
+                    "recoveryToken": "new-recovery",
+                    "user": {"role": "member"}
+                }))
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let upstream = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base}/register"))
+            .send()
+            .await
+            .unwrap();
+        let response = read_response(upstream, Action::Register, false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<_> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        assert!(cookies.iter().any(|value| value.starts_with("wb_refresh=new-refresh;")));
+        assert!(cookies.iter().any(|value| value.starts_with("wb_rotation_recovery=new-recovery;")));
+        assert!(cookies.iter().any(|value| value.starts_with("wb_csrf=") && !value.to_ascii_lowercase().contains("httponly")));
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!(body.get("refreshToken").is_none() && body.get("recoveryToken").is_none());
+        assert_eq!(body["user"]["role"], "member");
+        task.abort();
+    }
+
 
 
     #[tokio::test]
