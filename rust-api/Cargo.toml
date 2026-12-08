@@ -27,6 +27,10 @@ path = "src/bin/wallet_smoke.rs"
 name = "pricelist_sync_smoke"
 path = "src/bin/pricelist_sync_smoke.rs"
 
+[[bin]]
+name = "document_gateway"
+path = "src/bin/document_gateway.rs"
+
 [dependencies]
 ammonia = "=4.1.2"
 base64 = "=0.22.1"
@@ -57,7 +61,7 @@ serde_json = "1.0"
 sha2 = "=0.10.9"
 subtle = "=2.6.1"
 tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 opentelemetry = "0.32.0"
