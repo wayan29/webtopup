@@ -346,7 +346,8 @@ async fn handle(config: Config, request: Request, action: Action) -> Response {
         Ok(value) => value,
         Err(_) => return message(StatusCode::BAD_REQUEST, "Bad Request"),
     };
-    if matches!(action, Action::Member | Action::Staff | Action::Register) && !valid_login(&payload) {
+    if matches!(action, Action::Member | Action::Staff | Action::Register) && !valid_login(&payload)
+    {
         return invalid_payload();
     }
     let refresh = cookie(&parts.headers, refresh_name).filter(|v| !v.is_empty());
@@ -712,9 +713,7 @@ mod tests {
             let pair = value.split(';').next().unwrap();
             pair.ends_with('=')
         }));
-        assert!(cookies
-            .iter()
-            .all(|value| !value.contains("replacement-")));
+        assert!(cookies.iter().all(|value| !value.contains("replacement-")));
         let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["ok"], true);
@@ -753,17 +752,20 @@ mod tests {
             .iter()
             .map(|value| value.to_str().unwrap().to_owned())
             .collect();
-        assert!(cookies.iter().any(|value| value.starts_with("wb_refresh=new-refresh;")));
-        assert!(cookies.iter().any(|value| value.starts_with("wb_rotation_recovery=new-recovery;")));
-        assert!(cookies.iter().any(|value| value.starts_with("wb_csrf=") && !value.to_ascii_lowercase().contains("httponly")));
+        assert!(cookies
+            .iter()
+            .any(|value| value.starts_with("wb_refresh=new-refresh;")));
+        assert!(cookies
+            .iter()
+            .any(|value| value.starts_with("wb_rotation_recovery=new-recovery;")));
+        assert!(cookies.iter().any(|value| value.starts_with("wb_csrf=")
+            && !value.to_ascii_lowercase().contains("httponly")));
         let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
         assert!(body.get("refreshToken").is_none() && body.get("recoveryToken").is_none());
         assert_eq!(body["user"]["role"], "member");
         task.abort();
     }
-
-
 
     #[tokio::test]
     async fn session_admission_checks_cookie_pair_origin_csrf_and_redis() {
