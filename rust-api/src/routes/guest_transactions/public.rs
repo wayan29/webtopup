@@ -30,6 +30,7 @@ use super::idempotency::{
 };
 use super::provider::{load_guest_product_by_code, product_validation_config};
 use super::utils::{normalize_payload_text, normalize_phone};
+use crate::routes::checkout_validation::{normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules};
 use super::*;
 
 const GUEST_CREATE_MESSAGE: &str = "Transaction created, please complete payment";
@@ -58,17 +59,17 @@ struct NormalizedGuestCreate {
 }
 
 impl NormalizedGuestCreate {
-    fn from_payload(payload: &GuestCreatePayload) -> Self {
-        Self {
+    fn from_payload(payload: &GuestCreatePayload) -> Result<Self, &'static str> {
+        Ok(Self {
             product_code: normalize_payload_text(payload.product_code.as_deref()),
             target: normalize_payload_text(payload.target.as_deref()),
             server_id: normalize_payload_text(payload.server_id.as_deref()),
-            whatsapp: normalize_phone(payload.whatsapp.as_deref()),
+            whatsapp: normalize_checkout_whatsapp(payload.whatsapp.as_deref().unwrap_or_default())?,
             email: normalize_payload_text(payload.email.as_deref()),
             payment_method_id: normalize_payload_text(payload.payment_method_id.as_deref()),
             use_flash_sale: payload.use_flash_sale.unwrap_or(false),
             voucher_code: normalize_payload_text(payload.voucher_code.as_deref()).to_uppercase(),
-        }
+        })
     }
 
     fn required_fields_present(&self) -> bool {
@@ -101,7 +102,10 @@ pub async fn create_public(
     if !guest_checkout_enabled(&state.pg_pool).await {
         return status_message(StatusCode::FORBIDDEN, "Guest checkout sedang dinonaktifkan");
     }
-    let normalized = NormalizedGuestCreate::from_payload(&payload);
+    let normalized = match NormalizedGuestCreate::from_payload(&payload) {
+        Ok(value) => value,
+        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+    };
     if !normalized.required_fields_present() {
         return status_message(StatusCode::BAD_REQUEST, "Missing required fields");
     }
@@ -181,6 +185,19 @@ pub async fn create_public(
         Some(_) => return status_message(StatusCode::BAD_REQUEST, "Product is unavailable"),
         None => return status_message(StatusCode::NOT_FOUND, "Product not found"),
     };
+    let operator_rules = OperatorInputRules {
+        validation_type: &product.operator_validation_type,
+        user_id_type: &product.operator_user_id_type,
+        has_server_id: product.operator_has_server_id,
+    };
+    if let Err(message) = validate_checkout_target(
+        &normalized.target,
+        &product.validation,
+        Some(&operator_rules),
+        &normalized.server_id,
+    ) {
+        return status_message(StatusCode::BAD_REQUEST, message);
+    }
     let issues = product_purchase_issues(&state.pg_pool, &product).await;
     if !issues.is_empty() {
         return status_message_owned(
@@ -498,8 +515,10 @@ pub async fn check_public(
         Ok(identity) => identity,
         Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
     };
-    let row = match sqlx::query("SELECT gt.invoice_number,gt.target,gt.server_id,gt.amount,gt.admin_fee,gt.unique_code,gt.total_amount,gt.base_amount,gt.discount_voucher_code,gt.discount_amount,gt.payment_status,gt.transaction_status,gt.expired_at,gt.created_at,gt.sn,p.name product_name,pm.name payment_method_name,pm.account_number,pm.account_name FROM guest_transactions gt JOIN products p ON p.id=gt.product_id JOIN payment_methods pm ON pm.id=gt.payment_method_id WHERE gt.invoice_number=$1 AND gt.whatsapp=$2 LIMIT 1")
-        .bind(invoice_number).bind(&normalized_whatsapp).fetch_optional(&state.pg_pool).await {
+    // Older invoices retain the originally entered prefix; new ones use 08.
+    let canonical = normalize_checkout_whatsapp(&payload.whatsapp).ok();
+    let row = match sqlx::query("SELECT gt.invoice_number,gt.target,gt.server_id,gt.amount,gt.admin_fee,gt.unique_code,gt.total_amount,gt.base_amount,gt.discount_voucher_code,gt.discount_amount,gt.payment_status,gt.transaction_status,gt.expired_at,gt.created_at,gt.sn,p.name product_name,pm.name payment_method_name,pm.account_number,pm.account_name FROM guest_transactions gt JOIN products p ON p.id=gt.product_id JOIN payment_methods pm ON pm.id=gt.payment_method_id WHERE gt.invoice_number=$1 AND gt.whatsapp IN ($2, $3) LIMIT 1")
+        .bind(invoice_number).bind(&normalized_whatsapp).bind(canonical).fetch_optional(&state.pg_pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return transaction_not_found(),
         Err(_) => return internal_error(),

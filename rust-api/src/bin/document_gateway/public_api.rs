@@ -25,6 +25,7 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ("/rewards", "/v2/rewards", true),
     ("/settings/public", "/v2/settings/public", true),
     ("/sliders", "/v2/sliders", true),
+    ("/leaderboard", "/v2/leaderboard", true),
 ];
 const DETAIL_ROUTES: &[(&str, &str)] = &[
     ("/categories/{id}", "/v2/categories"),
@@ -100,7 +101,14 @@ pub(super) fn router(upstream: Upstream) -> Router {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
-                forward(upstream, request, target, None, cacheable)
+                forward(
+                    upstream,
+                    request,
+                    target,
+                    None,
+                    cacheable,
+                    path == "/leaderboard",
+                )
             }),
         );
     }
@@ -117,7 +125,7 @@ pub(super) fn router(upstream: Upstream) -> Router {
                     {
                         return super::api_not_found().await;
                     }
-                    forward(upstream, request, target, Some(&segment), true).await
+                    forward(upstream, request, target, Some(&segment), true, false).await
                 },
             ),
         );
@@ -133,10 +141,20 @@ async fn forward(
     target: &'static str,
     segment: Option<&str>,
     cacheable: bool,
+    forward_authorization: bool,
 ) -> Response {
     let (request, _) = request.into_parts();
     let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).expect("hex trace ID");
-    let mut response = match fetch(&upstream, &request, target, segment, &trace).await {
+    let mut response = match fetch(
+        &upstream,
+        &request,
+        target,
+        segment,
+        &trace,
+        forward_authorization,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(route = target, %error, "public API upstream failed");
@@ -200,6 +218,7 @@ async fn fetch(
     target: &str,
     segment: Option<&str>,
     trace: &HeaderValue,
+    forward_authorization: bool,
 ) -> anyhow::Result<Response> {
     // The registered route, not client path or forwarding headers, selects the target.
     let mut url = reqwest::Url::parse(&format!("http://{}{target}", upstream.origin))?;
@@ -221,6 +240,11 @@ async fn fetch(
     ] {
         for value in request.headers.get_all(&name) {
             outbound = outbound.header(&name, value);
+        }
+    }
+    if forward_authorization {
+        for value in request.headers.get_all(header::AUTHORIZATION) {
+            outbound = outbound.header(header::AUTHORIZATION, value);
         }
     }
     let mut incoming = outbound.send().await?;

@@ -15,6 +15,13 @@ pub struct OpsSnapshotResponse {
     pub vendors: VendorOpsSummary,
     pub stuck: StuckOpsSummary,
     pub promo: PromoOpsSummary,
+    pub provider_outbox: ProviderOutboxOpsSummary,
+}
+
+#[derive(Default, Serialize)]
+pub struct ProviderOutboxOpsSummary {
+    pub pending: i64,
+    pub oldest_pending_age_seconds: Option<i64>,
 }
 
 #[derive(Default, Serialize)]
@@ -60,4 +67,46 @@ pub struct VendorOpsSummary {
 pub struct StuckOpsSummary {
     pub threshold_minutes: i64,
     pub total: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderOutboxOpsSummary;
+    use serde_json::json;
+
+    #[test]
+    fn provider_outbox_snapshot_exposes_only_pending_count_and_age() {
+        let snapshot = serde_json::to_value(ProviderOutboxOpsSummary {
+            pending: 8,
+            oldest_pending_age_seconds: Some(5_184_000),
+        })
+        .unwrap();
+
+        assert_eq!(snapshot["pending"].as_i64(), Some(8));
+        assert_eq!(
+            snapshot["oldest_pending_age_seconds"].as_i64(),
+            Some(5_184_000)
+        );
+        assert_eq!(
+            snapshot,
+            json!({
+                "pending": 8,
+                "oldest_pending_age_seconds": 5_184_000,
+            })
+        );
+    }
+
+    #[test]
+    fn empty_provider_outbox_snapshot_has_no_oldest_age() {
+        let snapshot = serde_json::to_value(ProviderOutboxOpsSummary::default()).unwrap();
+
+        assert!(snapshot["oldest_pending_age_seconds"].is_null());
+        assert_eq!(
+            snapshot,
+            json!({
+                "pending": 0,
+                "oldest_pending_age_seconds": null,
+            })
+        );
+    }
 }

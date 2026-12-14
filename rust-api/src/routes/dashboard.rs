@@ -18,7 +18,7 @@ pub async fn ops_snapshot(
         Ok(context) => context,
         Err(response) => return response,
     };
-    let (transactions_today, deposits, vendors, stuck, promo) =
+    let (transactions_today, deposits, vendors, stuck, promo, provider_outbox) =
         ops_snapshot_queries(&state.pg_pool).await;
     Json(OpsSnapshotResponse {
         ok: true,
@@ -32,6 +32,7 @@ pub async fn ops_snapshot(
         vendors,
         stuck,
         promo,
+        provider_outbox,
     })
     .into_response()
 }

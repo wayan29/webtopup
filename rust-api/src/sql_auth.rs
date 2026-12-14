@@ -14,6 +14,11 @@ use uuid::Uuid;
 mod crypto;
 mod factors;
 mod issuance;
+mod operations;
+pub use operations::{
+    browser_login, browser_logout, browser_refresh, browser_select_device, browser_verify_otp,
+    DeviceSummary, LoginOutcome, PreviewPolicy, SessionEnvelope,
+};
 mod sessions;
 use crate::state::AppState;
 pub use factors::{

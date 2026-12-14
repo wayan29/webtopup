@@ -18,7 +18,7 @@ use super::{
         like_pattern, resolve_category_by_id, resolve_category_by_name, resolve_operator_by_id,
         resolve_operator_by_name, resolve_product_type_by_id,
     },
-    status_message, AdminProductsQuery,
+    status_message, AdminProductsQuery, ResolvedCategory, ResolvedOperator, ResolvedProductType,
 };
 
 pub async fn admin_all(
@@ -172,17 +172,12 @@ async fn public_products(
 
     match (&resolved_product_type, &scoped_operator) {
         (Some(product_type), Some(operator)) => {
-            let category_id = scoped_category.as_ref().map(|value| value.id);
-            let category_name = scoped_category.as_ref().map(|value| value.name.clone());
-            builder
-                .push(" AND (p.product_type_id=")
-                .push_bind(product_type.id);
-            builder.push(")");
-            builder.push(" OR (p.product_type_id IS NULL AND lower(p.brand)=lower(");
-            builder.push_bind(operator.name.clone());
-            builder.push(")");
-            push_legacy_category_clause(&mut builder, category_id, category_name);
-            builder.push("))");
+            push_product_type_filter(
+                &mut builder,
+                product_type,
+                operator,
+                scoped_category.as_ref(),
+            );
         }
         (None, Some(operator)) => {
             let category_id = scoped_category
@@ -209,17 +204,41 @@ async fn public_products(
                     .as_ref()
                     .map(|value| value.name.clone())
                     .or_else(|| trimmed(&query.category));
-                if category_id.is_some() || category_name.is_some() {
-                    builder.push(" AND (");
-                    push_legacy_category_clause(&mut builder, category_id, category_name.clone());
-                    builder.push(")");
-                }
+                push_category_filter(&mut builder, category_id, category_name);
             }
         }
     }
     builder.push(" ORDER BY p.sort_order, p.created_at, p.id");
     let rows = builder.build().fetch_all(conn).await?;
     Ok(rows.iter().map(|row| document(row, true, true)).collect())
+}
+
+fn push_product_type_filter(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    product_type: &ResolvedProductType,
+    operator: &ResolvedOperator,
+    category: Option<&ResolvedCategory>,
+) {
+    let category_id = category.map(|value| value.id);
+    let category_name = category.map(|value| value.name.clone());
+    builder
+        .push(" AND (p.product_type_id=")
+        .push_bind(product_type.id);
+    builder.push(" OR (p.product_type_id IS NULL AND lower(p.brand)=lower(");
+    builder.push_bind(operator.name.clone());
+    builder.push(")");
+    push_legacy_category_clause(builder, category_id, category_name);
+    builder.push("))");
+}
+
+fn push_category_filter(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    category_id: Option<Uuid>,
+    category_name: Option<String>,
+) {
+    if category_id.is_some() || category_name.is_some() {
+        push_legacy_category_clause(builder, category_id, category_name);
+    }
 }
 
 /// `(p.category_id=$n OR lower(p.category)=lower($m))`, matching the legacy name-or-id filter.
@@ -260,6 +279,52 @@ pub(super) fn parse_uuid(value: Option<&str>) -> Option<Uuid> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(|value| Uuid::parse_str(value).ok())
+}
+
+#[cfg(test)]
+mod public_product_filter_tests {
+    use super::*;
+
+    #[test]
+    fn product_type_filter_keeps_legacy_brand_rows_inside_the_type_scope() {
+        let mut builder = QueryBuilder::<Postgres>::new("SELECT true WHERE true");
+        let product_type = ResolvedProductType {
+            id: Uuid::nil(),
+            category_id: Uuid::from_u128(2),
+            operator_id: Uuid::from_u128(3),
+        };
+        let operator = ResolvedOperator {
+            id: product_type.operator_id,
+            name: "Telkomsel".to_string(),
+            category_id: product_type.category_id,
+        };
+        let category = ResolvedCategory {
+            id: product_type.category_id,
+            name: "Pulsa".to_string(),
+        };
+
+        push_product_type_filter(&mut builder, &product_type, &operator, Some(&category));
+        builder.push(" ORDER BY p.id");
+
+        assert_eq!(
+            builder.sql(),
+            "SELECT true WHERE true AND (p.product_type_id=$1 OR (p.product_type_id IS NULL AND lower(p.brand)=lower($2) AND (p.category_id=$3 OR lower(p.category)=lower($4)))) ORDER BY p.id"
+        );
+    }
+
+    #[test]
+    fn category_filter_adds_one_conjunction_and_one_group() {
+        let mut builder = QueryBuilder::<Postgres>::new("SELECT true WHERE true");
+        push_category_filter(
+            &mut builder,
+            Some(Uuid::from_u128(2)),
+            Some("Pulsa".to_string()),
+        );
+        assert_eq!(
+            builder.sql(),
+            "SELECT true WHERE true AND (p.category_id=$1 OR lower(p.category)=lower($2))"
+        );
+    }
 }
 
 fn unavailable() -> Response {

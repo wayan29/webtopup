@@ -20,6 +20,7 @@ pub mod audit_logs;
 #[path = "auth_sql.rs"]
 pub mod auth;
 pub mod content;
+pub(crate) mod checkout_validation;
 pub mod dashboard;
 pub mod deposits;
 pub mod digiflazz_seller;
@@ -88,6 +89,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route(
             "/v2/auth/device-selection",
             axum::routing::post(crate::sql_auth::device_selection),
+        )
+        .route(
+            "/v2/auth/session-presence",
+            get(crate::routes::auth::session_presence),
         )
         .route("/v2/auth/me", get(crate::sql_auth::me))
         .route(
@@ -776,7 +781,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/v2/settings/admin/update",
             axum::routing::put(settings::admin_update),
         )
-        .route("/v2/settings/admin/{key}", get(settings::admin_detail))
+        .route(
+            "/v2/settings/admin/{key}",
+            get(settings::admin_detail).put(settings::admin_single_update_disabled),
+        )
         .route(
             "/v2/margins",
             get(margins::get_margins).put(margins::update_margins),

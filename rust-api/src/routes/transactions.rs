@@ -226,7 +226,7 @@ pub async fn create_transaction(
     if product_id_filter.is_none() && product_code_filter.is_none() {
         return status_message(StatusCode::NOT_FOUND, "Product not found");
     }
-    let product = match sqlx::query("SELECT p.id,p.code,p.name,p.price_basic,p.price_gold,p.price_platinum,p.category_id,p.operator_id,p.product_type_id,p.category,p.brand,p.vendor_name,p.vendor_sku,p.validation,c.status category_status,c.is_active category_active,o.status operator_status,t.status type_status FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id LEFT JOIN product_types t ON t.id=p.product_type_id WHERE p.status=true AND (($1::uuid IS NOT NULL AND p.id=$1) OR ($1::uuid IS NULL AND p.code=$2))")
+    let product = match sqlx::query("SELECT p.id,p.code,p.name,p.price_basic,p.price_gold,p.price_platinum,p.category_id,p.operator_id,p.product_type_id,p.category,p.brand,p.vendor_name,p.vendor_sku,p.validation,COALESCE(o.validation_type,'none') AS operator_validation_type,COALESCE(o.user_id_type,'text') AS operator_user_id_type,COALESCE(o.has_server_id,false) AS operator_has_server_id,c.status category_status,c.is_active category_active,o.status operator_status,t.status type_status FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id LEFT JOIN product_types t ON t.id=p.product_type_id WHERE p.status=true AND (($1::uuid IS NOT NULL AND p.id=$1) OR ($1::uuid IS NULL AND p.code=$2))")
         .bind(product_id_filter).bind(product_code_filter).fetch_optional(&state.pg_pool).await {
         Ok(Some(row)) => row, Ok(None) => return status_message(StatusCode::NOT_FOUND,"Product not found"), Err(_) => return internal_error()
     };
@@ -252,6 +252,20 @@ pub async fn create_transaction(
             == Some(false)
     {
         return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"message":"Produk tidak tersedia untuk dibeli: Kategori/operator/jenis produk nonaktif"}))).into_response();
+    }
+    let product_validation: serde_json::Value = product.get("validation");
+    let operator_rules = crate::routes::checkout_validation::OperatorInputRules {
+        validation_type: product.get("operator_validation_type"),
+        user_id_type: product.get("operator_user_id_type"),
+        has_server_id: product.get("operator_has_server_id"),
+    };
+    if let Err(message) = crate::routes::checkout_validation::validate_checkout_target(
+        &target,
+        &product_validation,
+        Some(&operator_rules),
+        &server_id,
+    ) {
+        return status_message(StatusCode::BAD_REQUEST, message);
     }
     let product_id = product.get::<uuid::Uuid, _>("id");
     let code = product.get::<String, _>("code");

@@ -90,6 +90,7 @@ const checks = [
   { name: 'flash sales active', path: '/api/v2/flash-sales/active', shape: 'array' },
   { name: 'flash sales admin', path: '/api/v2/flash-sales/admin/all', shape: 'array' },
   { name: 'leaderboard public', path: '/api/v2/leaderboard', shape: 'object' },
+  { name: 'auth session presence', path: '/api/v2/auth/session-presence', shape: 'object' },
   { name: 'rewards public', path: '/api/v2/rewards', shape: 'array' },
   { name: 'rewards admin', path: '/api/v2/rewards/admin/all', shape: 'array' },
   { name: 'points settings', path: '/api/v2/points/settings', shape: 'object' },
@@ -139,6 +140,12 @@ const negativeChecks = [
     name: 'direct rust rejects missing proxy context',
     baseUrl: rustBaseUrl,
     path: '/v2/transactions',
+    expectedStatus: 403,
+  },
+  {
+    name: 'direct rust session presence proxy guard',
+    baseUrl: rustBaseUrl,
+    path: '/v2/auth/session-presence',
     expectedStatus: 403,
   },
   {

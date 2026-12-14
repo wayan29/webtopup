@@ -249,6 +249,7 @@ mod tests {
             "rewards/fixture",
             "settings/public",
             "sliders",
+            "leaderboard?period=monthly",
         ] {
             let response = client.get(format!("{base}/{path}")).send().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -273,8 +274,8 @@ mod tests {
             (Method::POST, "articles"),
             (Method::PUT, "products/fixture"),
             (Method::GET, "products/admin/all"),
-            (Method::GET, "payment-methods/active"),
-            (Method::GET, "leaderboard"),
+            (Method::POST, "leaderboard"),
+            (Method::GET, "leaderboard/other"),
             (Method::GET, "articles/one%2Ftwo"),
             (Method::GET, "articles/one%252Ftwo"),
         ] {
@@ -290,6 +291,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaderboard_forwards_bearer_without_forwarding_browser_credentials() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/v2/leaderboard",
+            get(|request: Request| async move {
+                let headers = request.headers();
+                assert_eq!(headers["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member-access-token");
+                assert!(!headers.contains_key(header::COOKIE));
+                assert!(!headers.contains_key("x-webtopup-user-id"));
+                assert!(!headers.contains_key("x-webtopup-user-role"));
+                assert_eq!(request.uri().query(), Some("period=weekly"));
+                (
+                    [(header::CACHE_CONTROL, "public, max-age=60")],
+                    Json(json!({
+                        "items": [],
+                        "currentUser": null,
+                        "meta": {"period": "weekly"}
+                    })),
+                )
+            }),
+        );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base}/leaderboard?period=weekly"))
+            .header(header::AUTHORIZATION, "Bearer member-access-token")
+            .header(header::COOKIE, "wb_refresh=must-not-forward")
+            .header("x-webtopup-user-id", "must-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({
+                "items": [],
+                "currentUser": null,
+                "meta": {"period": "weekly"}
+            })
+        );
+        edge_task.abort();
+        source_task.abort();
+    }
+
     async fn public_reads_preserve_contract_without_forwarding_credentials_or_other_routes() {
         const SECRET: &str = "fixture-secret-only-for-local-tests";
         let source = bind().await;
