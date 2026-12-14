@@ -46,7 +46,15 @@ pub async fn admin_list(
     let (cases, filter) = (follow_up::CASES, follow_up::FILTER);
     let list = format!("{cases} SELECT gt.*,c.refund,p.code product_code,p.name product_name,p.category product_category,p.brand product_brand,p.vendor_name,u.name user_name,u.email user_email,pm.name payment_method_name,pc.name payment_category_name,pm.account_name,pm.account_number FROM guest_transactions gt JOIN cases c ON c.id=gt.id JOIN products p ON p.id=gt.product_id LEFT JOIN users u ON u.id=gt.user_id JOIN payment_methods pm ON pm.id=gt.payment_method_id LEFT JOIN payment_categories pc ON pc.id=pm.category_id {filter} ORDER BY gt.created_at DESC,gt.id DESC LIMIT $5 OFFSET $6");
     let rows = match sqlx::query(&list)
-        .bind(search).bind(query.payment_status.as_deref()).bind(query.transaction_status.as_deref()).bind(follow_up).bind(limit).bind(offset).fetch_all(&state.pg_pool).await {
+        .bind(search)
+        .bind(query.payment_status.as_deref())
+        .bind(query.transaction_status.as_deref())
+        .bind(follow_up)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.pg_pool)
+        .await
+    {
         Ok(rows) => rows,
         Err(_) => return internal_error(),
     };
@@ -65,7 +73,10 @@ pub async fn admin_list(
         Ok(summary) => summary,
         Err(_) => return internal_error(),
     };
-    let follow_up_counts = match follow_up::counts(&state.pg_pool).await { Ok(counts) => counts, Err(_) => return internal_error() };
+    let follow_up_counts = match follow_up::counts(&state.pg_pool).await {
+        Ok(counts) => counts,
+        Err(_) => return internal_error(),
+    };
     Json(GuestTransactionsResponse {
         items,
         meta: GuestTransactionsMeta {

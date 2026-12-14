@@ -498,7 +498,10 @@ mod tests {
                 get(|request: Request| async move {
                     assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
                     assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
-                    ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], "csv-data")
+                    (
+                        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                        "csv-data",
+                    )
                         .into_response()
                 }),
             );
@@ -515,7 +518,10 @@ mod tests {
             get(|request: Request| async move {
                 assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
                 assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
-                ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], "voucher-csv")
+                (
+                    [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                    "voucher-csv",
+                )
                     .into_response()
             }),
         );
@@ -559,7 +565,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
         assert_eq!(response.text().await.unwrap(), "csv-data");
         let response = client
             .get(format!("{base}/vouchers"))
@@ -568,7 +577,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.json::<serde_json::Value>().await.unwrap(), json!({"items":[]}));
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"items":[]})
+        );
         let response = client
             .get(format!("{base}/vouchers/export?kind=all"))
             .header(header::AUTHORIZATION, "Bearer fixture")
@@ -576,7 +588,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
         assert_eq!(response.text().await.unwrap(), "voucher-csv");
         let response = client
             .get(format!("{base}/dashboard/ops-snapshot"))
@@ -585,7 +600,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.json::<serde_json::Value>().await.unwrap(), json!({"snapshot":"ops"}));
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"snapshot":"ops"})
+        );
 
         for (method, path) in [
             (Method::GET, "vouchers/giveaways"),

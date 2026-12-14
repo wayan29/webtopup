@@ -30,10 +30,10 @@ use super::idempotency::{
 };
 use super::provider::{load_guest_product_by_code, product_validation_config};
 use super::utils::{normalize_payload_text, normalize_phone};
+use super::*;
 use crate::routes::checkout_validation::{
     normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules,
 };
-use super::*;
 
 const GUEST_CREATE_MESSAGE: &str = "Transaction created, please complete payment";
 

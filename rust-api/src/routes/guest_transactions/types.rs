@@ -20,7 +20,11 @@ pub struct GuestTransactionsQuery {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum FollowUp { RefundMissing, RefundEvidence, ProviderCheck }
+pub(super) enum FollowUp {
+    RefundMissing,
+    RefundEvidence,
+    ProviderCheck,
+}
 
 impl FollowUp {
     pub(super) fn key(self) -> &'static str {

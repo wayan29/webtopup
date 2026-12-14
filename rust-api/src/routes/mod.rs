@@ -535,12 +535,17 @@ pub fn app(state: Arc<AppState>) -> Router {
         )
         .route(
             "/v2/guest-transactions/{id}/refund",
-            post(guest_transactions::record_refund).layer(DefaultBodyLimit::max(guest_transactions::MAX_REFUND_JSON_BYTES)),
+            post(guest_transactions::record_refund).layer(DefaultBodyLimit::max(
+                guest_transactions::MAX_REFUND_JSON_BYTES,
+            )),
         )
         .route(
             "/v2/guest-transactions/{id}/refund/proof",
-            get(guest_transactions::download_refund_proof).post(guest_transactions::attach_refund_proof)
-                .layer(DefaultBodyLimit::max(guest_transactions::MAX_REFUND_JSON_BYTES)),
+            get(guest_transactions::download_refund_proof)
+                .post(guest_transactions::attach_refund_proof)
+                .layer(DefaultBodyLimit::max(
+                    guest_transactions::MAX_REFUND_JSON_BYTES,
+                )),
         )
         .route(
             "/v2/guest-transactions/{id}/status",

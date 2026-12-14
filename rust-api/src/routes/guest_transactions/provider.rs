@@ -166,7 +166,10 @@ async fn top_up_guest_digiflazz(
         }))
         .send()
         .await;
-    let response = response.map_err(|_| ())?.error_for_status().map_err(|_| ())?;
+    let response = response
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
     let data = body.get("data").unwrap_or(&body);
     Ok(GuestVendorTopUpResult {
@@ -221,7 +224,10 @@ async fn top_up_guest_tokovoucher(
         }))
         .send()
         .await;
-    let response = response.map_err(|_| ())?.error_for_status().map_err(|_| ())?;
+    let response = response
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
     let data = body.get("data").unwrap_or(&body);
     Ok(GuestVendorTopUpResult {

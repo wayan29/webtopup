@@ -14,9 +14,13 @@ fn provider_mode() -> String {
 
 pub(in crate::routes) fn dispatch_provider(vendor: &str) -> Option<&'static str> {
     let vendor = vendor.trim().to_ascii_lowercase();
-    if vendor.contains("tokovoucher") { Some("tokovoucher") }
-    else if vendor.contains("digiflazz") { Some("digiflazz") }
-    else { None }
+    if vendor.contains("tokovoucher") {
+        Some("tokovoucher")
+    } else if vendor.contains("digiflazz") {
+        Some("digiflazz")
+    } else {
+        None
+    }
 }
 
 pub(crate) async fn top_up_vendor(

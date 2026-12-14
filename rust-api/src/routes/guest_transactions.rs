@@ -25,13 +25,15 @@ mod utils;
 
 use actions::*;
 pub use admin::{admin_list, cancel_admin, confirm_admin, update_status_admin};
-pub(crate) use refund::{attach_refund_proof, download_refund_proof, record_refund, MAX_REFUND_JSON_BYTES};
 use checkout::*;
 use list::*;
 use mappers::*;
 use provider::*;
 pub(crate) use public::run_checkout_preview;
 pub use public::{check_public, create_public};
+pub(crate) use refund::{
+    attach_refund_proof, download_refund_proof, record_refund, MAX_REFUND_JSON_BYTES,
+};
 use types::*;
 use utils::*;
 
