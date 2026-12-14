@@ -1635,7 +1635,7 @@ mod tests {
         );
         assert_eq!(
             call("dashboard", Method::POST).await.status(),
-            StatusCode::FORBIDDEN
+            StatusCode::NOT_FOUND
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(
@@ -1949,7 +1949,7 @@ mod tests {
         );
         assert_eq!(
             call("products", Method::POST).await.status(),
-            StatusCode::FORBIDDEN
+            StatusCode::NOT_FOUND
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
