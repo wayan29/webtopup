@@ -491,5 +491,3 @@ test('step-up gateway forwards actionGroup unchanged for Rust validation', async
         assert.equal(forwarded[0].headers.has(header), false, header);
     }
 });
-
-

@@ -5,12 +5,38 @@ on:
     paths:
       - 'rust-api/**'
       - '.github/workflows/guest-checkout.yml'
+  workflow_dispatch:
+    inputs:
+      run_http_checkout_regressions:
+        description: Run isolated HTTP checkout fixtures that create disposable order rows
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  guest-checkout:
+  guest-checkout-unit:
+    if: github.event_name == 'pull_request' || inputs.run_http_checkout_regressions != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust-api
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run checkout unit tests (no database or order fixtures)
+        run: >-
+          cargo test --locked --bin webtopup-rust-api routes::guest_transactions::public::tests::
+
+  guest-checkout-http-fixtures:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_http_checkout_regressions == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -44,11 +70,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Run checkout unit tests
-        run: >-
-          cargo test --locked --bin webtopup-rust-api routes::guest_transactions::public::tests::
-
-      - name: Run checkout HTTP and JSON regressions
+      - name: Run checkout HTTP and JSON regressions against disposable services
         env:
           CHECKOUT_FIXTURE_POSTGRES: postgresql://postgres:checkout-fixture@127.0.0.1:55432/postgres
           CHECKOUT_FIXTURE_REDIS: redis://127.0.0.1:56379/

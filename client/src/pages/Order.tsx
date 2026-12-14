@@ -937,8 +937,8 @@ export default function Order() {
                                             )}
                                             <div className="flex-1">
                                                 <p className={`font-semibold ${validationResult.success ? 'text-emerald-400' : 'text-amber-500'}`}>
-                                                    {validationResult.success 
-                                                        ? (validationKind === 'operator' ? 'Operator Terdeteksi' : 'Akun Ditemukan') 
+                                                    {validationResult.success
+                                                        ? (validationKind === 'operator' ? 'Operator Terdeteksi' : 'Akun Ditemukan')
                                                         : 'Validasi Gagal'}
                                                 </p>
                                                 {validationResult.success && validationResult.data ? (
