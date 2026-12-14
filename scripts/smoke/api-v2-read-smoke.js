@@ -161,10 +161,10 @@ const negativeChecks = [
     expectedStatus: 403,
   },
   {
-    name: 'direct rust ops snapshot proxy rejection',
+    name: 'direct rust ops snapshot unauthenticated boundary',
     baseUrl: rustBaseUrl,
     path: '/v2/dashboard/ops-snapshot',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust notification summary proxy rejection',
