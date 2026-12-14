@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use axum::{extract::State, response::IntoResponse, response::Response, Json};
 
-use crate::{security::require_proxy_context, state::AppState, utils::dates::timestamp_now};
+use crate::{
+    security::{require_permission, require_proxy_context},
+    state::AppState,
+    utils::dates::timestamp_now,
+};
 
 use queries::ops_snapshot_queries;
 use types::OpsSnapshotResponse;
@@ -14,6 +18,9 @@ pub async fn ops_snapshot(
     headers: axum::http::HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> Response {
+    if let Err(response) = require_permission(&headers, &state, "viewDashboard").await {
+        return response;
+    }
     let proxy_context = match require_proxy_context(&headers, &state) {
         Ok(context) => context,
         Err(response) => return response,

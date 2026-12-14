@@ -20,8 +20,10 @@ use crate::{
 };
 
 mod csv;
+pub(crate) mod dispatch;
 mod list;
 pub(crate) mod provider;
+pub(crate) mod tokovoucher_dispatch;
 pub(crate) mod types;
 
 use csv::build_transaction_csv;
@@ -226,7 +228,7 @@ pub async fn create_transaction(
     if product_id_filter.is_none() && product_code_filter.is_none() {
         return status_message(StatusCode::NOT_FOUND, "Product not found");
     }
-    let product = match sqlx::query("SELECT p.id,p.code,p.name,p.price_basic,p.price_gold,p.price_platinum,p.category_id,p.operator_id,p.product_type_id,p.category,p.brand,p.vendor_name,p.vendor_sku,p.validation,COALESCE(o.validation_type,'none') AS operator_validation_type,COALESCE(o.user_id_type,'text') AS operator_user_id_type,COALESCE(o.has_server_id,false) AS operator_has_server_id,c.status category_status,c.is_active category_active,o.status operator_status,t.status type_status FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id LEFT JOIN product_types t ON t.id=p.product_type_id WHERE p.status=true AND (($1::uuid IS NOT NULL AND p.id=$1) OR ($1::uuid IS NULL AND p.code=$2))")
+    let product = match sqlx::query("SELECT p.id,p.code,p.name,p.price_basic,p.price_gold,p.price_platinum,p.category_id,p.operator_id,p.product_type_id,p.category,p.brand,p.vendor_name,p.vendor_sku,p.validation,COALESCE(o.validation_type,'none') AS operator_validation_type,COALESCE(o.user_id_type,'text') AS operator_user_id_type,COALESCE(o.has_server_id,false) AS operator_has_server_id,p.cost_price BETWEEN 1 AND 2147483647 AND p.cost_price=trunc(p.cost_price) AS valid_provider_cost,CASE WHEN p.cost_price BETWEEN 1 AND 2147483647 THEN p.cost_price::bigint END AS provider_cost,c.status category_status,c.is_active category_active,o.status operator_status,t.status type_status FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id LEFT JOIN product_types t ON t.id=p.product_type_id WHERE p.status=true AND (($1::uuid IS NOT NULL AND p.id=$1) OR ($1::uuid IS NULL AND p.code=$2))")
         .bind(product_id_filter).bind(product_code_filter).fetch_optional(&state.pg_pool).await {
         Ok(Some(row)) => row, Ok(None) => return status_message(StatusCode::NOT_FOUND,"Product not found"), Err(_) => return internal_error()
     };
@@ -253,7 +255,6 @@ pub async fn create_transaction(
     {
         return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"message":"Produk tidak tersedia untuk dibeli: Kategori/operator/jenis produk nonaktif"}))).into_response();
     }
-    let product_validation: serde_json::Value = product.get("validation");
     let operator_rules = crate::routes::checkout_validation::OperatorInputRules {
         validation_type: product.get("operator_validation_type"),
         user_id_type: product.get("operator_user_id_type"),
@@ -261,7 +262,7 @@ pub async fn create_transaction(
     };
     if let Err(message) = crate::routes::checkout_validation::validate_checkout_target(
         &target,
-        &product_validation,
+        &product.get("validation"),
         Some(&operator_rules),
         &server_id,
     ) {
@@ -272,6 +273,19 @@ pub async fn create_transaction(
     let product_name = product.get::<String, _>("name");
     let vendor_name = product.get::<String, _>("vendor_name");
     let vendor_sku = product.get::<String, _>("vendor_sku");
+    let tokovoucher = vendor_name.trim().eq_ignore_ascii_case("tokovoucher");
+    if tokovoucher && (code != "CEKFF" || vendor_sku != "CEKFF" || !server_id.is_empty()) {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk Toko Voucher tidak tersedia untuk checkout ini",
+        );
+    }
+    if vendor_name.trim().eq_ignore_ascii_case("digiflazz") && code == "chgs" {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk ini hanya tersedia melalui checkout guest",
+        );
+    }
     let level = match sqlx::query_scalar::<_, String>(
         "SELECT level FROM users WHERE id=$1 AND role='member' AND active=true",
     )
@@ -280,7 +294,12 @@ pub async fn create_transaction(
     .await
     {
         Ok(Some(level)) => level,
-        Ok(None) => return status_message(StatusCode::NOT_FOUND, "User not found"),
+        Ok(None) => {
+            return status_message(
+                StatusCode::FORBIDDEN,
+                "Pembayaran saldo hanya tersedia untuk akun member aktif.",
+            )
+        }
         Err(_) => return internal_error(),
     };
     let base_price = match level.as_str() {
@@ -310,7 +329,12 @@ pub async fn create_transaction(
     .await
     {
         Ok(Some(v)) => v,
-        Ok(None) => return status_message(StatusCode::NOT_FOUND, "User not found"),
+        Ok(None) => {
+            return status_message(
+                StatusCode::FORBIDDEN,
+                "Pembayaran saldo hanya tersedia untuk akun member aktif.",
+            )
+        }
         Err(_) => return internal_error(),
     };
     let idem_key = headers
@@ -398,6 +422,26 @@ pub async fn create_transaction(
     } else {
         None
     };
+    if vendor_name.trim().eq_ignore_ascii_case("digiflazz")
+        && (!server_id.is_empty()
+            || vendor_sku.trim().is_empty()
+            || !product.get::<bool, _>("valid_provider_cost")
+            || product
+                .get::<Option<i64>, _>("provider_cost")
+                .is_none_or(|cost| cost > price))
+    {
+        return status_message(
+            StatusCode::BAD_REQUEST,
+            "Produk Digiflazz tidak tersedia dengan harga atau tujuan ini",
+        );
+    }
+    if tokovoucher
+        && (product.get::<Option<i64>, _>("provider_cost") != Some(5)
+            || !product.get::<bool, _>("valid_provider_cost")
+            || price < 5)
+    {
+        return status_message(StatusCode::BAD_REQUEST, "Harga akhir CEKFF tidak tersedia");
+    }
     if balance < price {
         return status_message(StatusCode::BAD_REQUEST, "Insufficient balance");
     }
@@ -455,7 +499,7 @@ pub async fn create_transaction(
     }
     if sqlx::query("INSERT INTO financial_status_events(transaction_id,status,payload) VALUES($1,'pending',$2)").bind(transaction_id).bind(serde_json::json!({"source":"member_checkout","referenceId":reference_id})).execute(&mut *tx).await.is_err(){return internal_error()}
     if sqlx::query("INSERT INTO ledger_entries(user_id,source,kind,direction,amount,balance_after) VALUES($1,$2,'debit',-1,$3,$4)").bind(user_id).bind(format!("transaction:{transaction_id}")).bind(price).bind(next_balance).execute(&mut *tx).await.is_err() || sqlx::query("UPDATE users SET balance=$2,updated_at=now() WHERE id=$1").bind(user_id).bind(next_balance).execute(&mut *tx).await.is_err() { return internal_error(); }
-    let provider_job = serde_json::json!({"referenceId":reference_id,"productCode":code,"sku":vendor_sku,"target":target,"serverId":server_id,"amount":price,"source":"web"});
+    let provider_job = serde_json::json!({"referenceId":reference_id,"provider":vendor_name,"productCode":code,"sku":vendor_sku,"target":target,"serverId":server_id,"amount":price,"source":"web"});
     if sqlx::query("INSERT INTO financial_provider_jobs(reference_id,snapshot) VALUES($1,$2)")
         .bind(&reference_id)
         .bind(&provider_job)

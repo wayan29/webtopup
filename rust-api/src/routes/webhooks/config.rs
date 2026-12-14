@@ -56,8 +56,8 @@ async fn digiflazz_config(state: &AppState) -> Response {
         Ok(v) => v,
         Err(_) => return unavailable(),
     };
-    let has_secret = !secret.is_empty();
-    let has_ip = has_whitelist(&whitelist_ip);
+    let has_secret = !secret.trim().is_empty()
+        || std::env::var("WEBHOOK_SHARED_SECRET").is_ok_and(|value| !value.trim().is_empty());
     Json(DigiflazzWebhookConfig {
         secret: if has_secret {
             "********".into()
@@ -66,8 +66,8 @@ async fn digiflazz_config(state: &AppState) -> Response {
         },
         configured: has_secret,
         whitelist_ip,
-        protected: has_secret || has_ip,
-        protection_mode: protection_mode(has_secret, has_ip).into(),
+        protected: has_secret,
+        protection_mode: protection_mode(has_secret, false).into(),
     })
     .into_response()
 }
@@ -85,17 +85,12 @@ async fn save_digiflazz_config(state: &AppState, payload: WebhookConfigPayload) 
     };
     let next_secret = requested_secret.clone().unwrap_or(current_secret);
     let next_whitelist = payload.whitelist_ip.as_deref().map(normalize_whitelist);
-    let effective_whitelist = match &next_whitelist {
-        Some(v) => v.clone(),
-        None => match setting_string(&state.pg_pool, "digiflazzWhitelistIP").await {
-            Ok(v) => v,
-            Err(_) => return unavailable(),
-        },
-    };
-    if next_secret.is_empty() && effective_whitelist.is_empty() {
+    if next_secret.trim().is_empty()
+        && !std::env::var("WEBHOOK_SHARED_SECRET").is_ok_and(|value| !value.trim().is_empty())
+    {
         return status_message(
             axum::http::StatusCode::BAD_REQUEST,
-            "Minimal atur secret atau whitelist IP untuk mengamankan webhook Digiflazz",
+            "Secret webhook Digiflazz wajib diatur",
         );
     }
     if let Some(secret) = requested_secret {
@@ -129,12 +124,13 @@ async fn tokovoucher_config(state: &AppState) -> Response {
         Ok(v) => v,
         Err(_) => return unavailable(),
     };
-    let has_ip = has_whitelist(&whitelist_ip);
+    let has_ip = has_whitelist(&whitelist_ip)
+        || std::env::var("TOKOVOUCHER_ALLOWLIST").is_ok_and(|value| has_whitelist(&value));
     Json(TokovoucherWebhookConfig {
         whitelist_ip,
         configured,
-        protected: configured || has_ip,
-        protection_mode: protection_mode(configured, has_ip).into(),
+        protected: configured && has_ip,
+        protection_mode: protection_mode(configured && has_ip, false).into(),
     })
     .into_response()
 }
@@ -151,6 +147,14 @@ async fn save_tokovoucher_config(state: &AppState, payload: WebhookConfigPayload
         Err(_) => return unavailable(),
     }
     if let Some(whitelist) = payload.whitelist_ip.as_deref().map(normalize_whitelist) {
+        if whitelist.is_empty()
+            && !std::env::var("TOKOVOUCHER_ALLOWLIST").is_ok_and(|value| has_whitelist(&value))
+        {
+            return status_message(
+                axum::http::StatusCode::BAD_REQUEST,
+                "Whitelist IP webhook Toko Voucher wajib diatur",
+            );
+        }
         if upsert_setting(&state.pg_pool, "tokovoucherWhitelistIP", whitelist)
             .await
             .is_err()

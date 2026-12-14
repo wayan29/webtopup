@@ -9,11 +9,27 @@ pub struct GuestTransactionsQuery {
     pub(super) payment_status: Option<String>,
     #[serde(rename = "transactionStatus")]
     pub(super) transaction_status: Option<String>,
+    #[serde(rename = "followUp")]
+    pub(super) follow_up: Option<FollowUp>,
     #[serde(rename = "startDate")]
     pub(super) start_date: Option<String>,
     #[serde(rename = "endDate")]
     pub(super) end_date: Option<String>,
     pub(super) scope: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FollowUp { RefundMissing, RefundEvidence, ProviderCheck }
+
+impl FollowUp {
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::RefundMissing => "refund_missing",
+            Self::RefundEvidence => "refund_evidence",
+            Self::ProviderCheck => "provider_check",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -62,6 +78,8 @@ pub(super) struct GuestTransactionsResponse {
     pub(super) items: Vec<GuestTransactionItem>,
     pub(super) meta: GuestTransactionsMeta,
     pub(super) summary: GuestTransactionsSummary,
+    #[serde(rename = "followUpCounts")]
+    pub(super) follow_up_counts: super::follow_up::FollowUpCounts,
 }
 
 #[derive(Serialize)]
@@ -131,6 +149,8 @@ pub(super) struct GuestTransactionItem {
     pub(super) status_updated_at: Option<String>,
     #[serde(rename = "statusUpdateNote", skip_serializing_if = "Option::is_none")]
     pub(super) status_update_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) refund: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) product: Option<ProductBrief>,
     #[serde(skip_serializing_if = "Option::is_none")]

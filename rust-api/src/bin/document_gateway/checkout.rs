@@ -136,6 +136,12 @@ async fn checkout(config: Config, request: Request, path: &'static str) -> Respo
             Err(response) => return response,
         };
         if identity.user.role != "member" {
+            if path == WALLET {
+                return message(
+                    StatusCode::FORBIDDEN,
+                    "Pembayaran saldo hanya tersedia untuk akun member aktif.",
+                );
+            }
             return message(StatusCode::NOT_FOUND, "User not found");
         }
         outbound = outbound.header("x-webtopup-user-id", identity.user.id.to_string());
@@ -325,7 +331,7 @@ mod tests {
             checkout(config.clone(), request("staff", Some("wallet-key")), WALLET)
                 .await
                 .status(),
-            StatusCode::NOT_FOUND
+            StatusCode::FORBIDDEN
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let response = checkout(config, request("member", Some("wallet-key")), WALLET).await;

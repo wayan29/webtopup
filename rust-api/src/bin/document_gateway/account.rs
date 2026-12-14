@@ -7,6 +7,47 @@ mod checkout;
 #[path = "provider_callback.rs"]
 mod provider_callback;
 
+const GUEST_LIST: &str = "/guest-transactions";
+const MANUAL_LIST: &str = "/transactions/manual";
+const NOTIFICATION_LIST: &str = "/notifications/admin";
+const DEPOSIT_LIST: &str = "/deposits/admin/list";
+const PRODUCT_LIST: &str = "/products/admin/all";
+const PAYMENT_CATEGORY_LIST: &str = "/payment-categories/admin/all";
+const FLASH_SALE_LIST: &str = "/flash-sales/admin/all";
+const CATALOG_CATEGORY_LIST: &str = "/categories/admin/all";
+const OPERATOR_LIST: &str = "/operators/admin/all";
+const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
+const PAYMENT_METHOD_LIST: &str = "/payment-methods/admin/all";
+const PRODUCT_SORTING: &str = "/products/admin/sorting";
+const OPERATOR_DETAIL: &str = "/operators/admin/{id}";
+const PRODUCT_TYPE_DETAIL: &str = "/product-types/admin/{id}";
+const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
+const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
+const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
+
+fn list_permission(path: &str) -> Option<&'static str> {
+    match path {
+        GUEST_LIST => Some("viewTransactions"),
+        MANUAL_LIST => Some("processManualTransaction"),
+        NOTIFICATION_LIST => Some("viewDashboard"),
+        DEPOSIT_LIST => Some("viewDeposits"),
+        PRODUCT_LIST => Some("viewProducts"),
+        PAYMENT_CATEGORY_LIST => Some("viewPayment"),
+        FLASH_SALE_LIST => Some("manageProducts"),
+        CATALOG_CATEGORY_LIST => Some("viewProducts"),
+        OPERATOR_LIST => Some("viewProducts"),
+        PRODUCT_TYPE_LIST => Some("viewProducts"),
+        PAYMENT_METHOD_LIST => Some("viewPayment"),
+        PRODUCT_SORTING => Some("viewProducts"),
+        OPERATOR_DETAIL => Some("viewProducts"),
+        PRODUCT_TYPE_DETAIL => Some("viewProducts"),
+        NOTIFICATION_SUMMARY => Some("viewDashboard"),
+        STUCK_TRANSACTIONS => Some("viewTransactions"),
+        PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Route {
     path: &'static str,
@@ -25,8 +66,25 @@ fn route(path: &'static str, method: MethodFilter) -> Route {
 pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
     use MethodFilter as M;
     for route in [
+        route(GUEST_LIST, M::GET),
+        route(MANUAL_LIST, M::GET),
+        route(NOTIFICATION_LIST, M::GET),
+        route(DEPOSIT_LIST, M::GET),
+        route(PRODUCT_LIST, M::GET),
+        route(PAYMENT_CATEGORY_LIST, M::GET),
+        route(FLASH_SALE_LIST, M::GET),
+        route(CATALOG_CATEGORY_LIST, M::GET),
+        route(OPERATOR_LIST, M::GET),
+        route(PRODUCT_TYPE_LIST, M::GET),
+        route(PAYMENT_METHOD_LIST, M::GET),
+        route(PRODUCT_SORTING, M::GET),
+        route(OPERATOR_DETAIL, M::GET),
+        route(PRODUCT_TYPE_DETAIL, M::GET),
         route("/auth/me", M::GET),
         route("/auth/2fa/status", M::GET),
+        route(NOTIFICATION_SUMMARY, M::GET),
+        route(STUCK_TRANSACTIONS, M::GET),
+        route(PAYMENT_METHODS_ACTIVE, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -48,22 +106,13 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/balance-history", M::GET),
         route("/users/me/password", M::PUT),
         route("/transactions", M::GET),
-        route("/transactions/manual", M::GET),
-        route("/guest-transactions", M::GET),
-        route("/transactions/stuck", M::GET),
         route("/deposits", M::GET.or(M::POST)),
-        route("/deposits/admin/list", M::GET),
         route("/staff/me/profile", M::GET),
         route("/articles", M::POST),
         route("/articles/{slug}", M::PUT.or(M::DELETE)),
         route("/products", M::POST),
         route("/products/{id}", M::PUT.or(M::DELETE)),
         route("/staff/me/avatar", M::POST.or(M::DELETE)),
-        route("/products/admin/all", M::GET),
-        route("/categories/admin/all", M::GET),
-        route("/product-types/admin/all", M::GET),
-        route("/operators/admin/all", M::GET),
-        route("/payment-methods/active", M::GET),
         route("/payment-categories/active", M::GET),
         route("/dashboard/ops-snapshot", M::GET),
         route("/rewards/admin/all", M::GET),
@@ -87,13 +136,23 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
             route.path,
             on(
                 route.method,
-                move |State(config): State<Config>, request: Request| {
-                    handle(config, request, route)
+                move |State(config): State<Config>, request: Request| async move {
+                    let list =
+                        list_permission(route.path).is_some() && request.method() == Method::GET;
+                    let mut response = handle(config, request, route).await;
+                    if list && !response.headers().contains_key("x-trace-id") {
+                        response.headers_mut().insert("x-trace-id", trace_id());
+                    }
+                    response
                 },
             ),
         );
     }
     provider_callback::routes(checkout::routes(router))
+}
+
+fn trace_id() -> HeaderValue {
+    HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).unwrap()
 }
 
 #[derive(Deserialize)]
@@ -253,6 +312,11 @@ async fn admit(
 async fn handle(config: Config, request: Request, route: Route) -> Response {
     let config = &config.0;
     let method = request.method().clone();
+    // Axum otherwise dispatches HEAD to the registered GET handler.
+    let permission = list_permission(route.path);
+    if permission.is_some() && method != Method::GET {
+        return super::super::api_not_found().await;
+    }
     let mutation = method != Method::GET && method != Method::HEAD;
     if mutation
         && !single(request.headers(), "origin")
@@ -410,7 +474,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             }
         }
     }
-    let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).unwrap();
+    let trace = trace_id();
     let identity = match admit(config, &credential, &method, route.path, &trace).await {
         Ok(identity) => identity,
         Err(response) => return response,
@@ -430,24 +494,26 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             "Hanya member yang dapat mengakses data ini",
         );
     }
+    if let Some(required) = permission.filter(|required| *required != "__authenticated") {
+        let denial = match identity.user.role.as_str() {
+            "owner" => None,
+            "admin" | "cs" if identity.user.permissions.iter().any(|p| p == required) => None,
+            "member" => Some("Forbidden: No access to admin panel"),
+            _ => Some("Forbidden: Permission denied"),
+        };
+        if let Some(text) = denial {
+            return auth_error(StatusCode::FORBIDDEN, "PERMISSION_DENIED", text);
+        }
+    }
     if (rotation.is_some() || route.path == "/staff/me/avatar" || route.path == "/auth/2fa/setup")
         && identity.user.role == "member"
     {
         return message(StatusCode::FORBIDDEN, "Forbidden: No access to admin panel");
     }
-    let permission = match route.path {
+    let additional_permission = match route.path {
         "/articles" | "/articles/{slug}" => Some("manageSettings"),
         "/products" | "/products/{id}" => Some("manageProducts"),
-        "/notifications/admin/summary" | "/notifications/admin" | "/dashboard/ops-snapshot" => {
-            Some("viewDashboard")
-        }
-        "/deposits/admin/list" => Some("viewDeposits"),
-        "/transactions/manual" => Some("processManualTransaction"),
-        "/guest-transactions" | "/transactions/stuck" => Some("viewTransactions"),
-        "/products/admin/all" => Some("viewProducts"),
-        "/categories/admin/all" => Some("viewProducts"),
-        "/operators/admin/all" => Some("viewProducts"),
-        "/product-types/admin/all" => Some("viewProducts"),
+        "/dashboard/ops-snapshot" => Some("viewDashboard"),
         "/rewards/admin/all" => Some("manageProducts"),
         "/settings/admin/all" => Some("manageSettings"),
         "/points/stats" | "/points/settings" => Some("manageProducts"),
@@ -457,7 +523,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         "/vendors/admin/all" => Some("manageVendors"),
         _ => None,
     };
-    if permission.is_some_and(|required| {
+    if additional_permission.is_some_and(|required| {
         identity.user.role != "owner"
             && !identity
                 .user
@@ -480,36 +546,28 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         .upstream
         .request(method.clone(), &target, &trace)
         .header("x-webtopup-session-id", identity.session_id.to_string());
-    if matches!(
-        route.path,
-        "/transactions"
-            | "/deposits"
-            | "/users/me/balance-history"
-            | "/users/me/login-activity"
-            | "/users/me/profile"
-            | "/users/me/password"
-            | "/users/me/preferences"
-            | "/auth/me"
-            | "/notifications/admin/summary"
-            | "/notifications/admin"
-            | "/dashboard/ops-snapshot"
-            | "/deposits/admin/list"
-            | "/transactions/manual"
-            | "/guest-transactions"
-            | "/transactions/stuck"
-            | "/products/admin/all"
-            | "/categories/admin/all"
-            | "/operators/admin/all"
-            | "/product-types/admin/all"
-            | "/rewards/admin/all"
-            | "/settings/admin/all"
-            | "/points/stats"
-            | "/points/settings"
-            | "/vouchers/giveaways"
-            | "/vouchers/giveaways/{id}"
-            | "/vouchers"
-            | "/vendors/admin/all"
-    ) {
+    if permission.is_some()
+        || matches!(
+            route.path,
+            "/transactions"
+                | "/deposits"
+                | "/users/me/balance-history"
+                | "/users/me/login-activity"
+                | "/users/me/profile"
+                | "/users/me/password"
+                | "/users/me/preferences"
+                | "/auth/me"
+                | "/dashboard/ops-snapshot"
+                | "/rewards/admin/all"
+                | "/settings/admin/all"
+                | "/points/stats"
+                | "/points/settings"
+                | "/vouchers/giveaways"
+                | "/vouchers/giveaways/{id}"
+                | "/vouchers"
+                | "/vendors/admin/all"
+        )
+    {
         outbound = outbound.header("x-webtopup-user-id", identity.user.id.to_string());
     }
     if let Some(bearer) = bearer {
@@ -1834,7 +1892,7 @@ mod tests {
         );
         assert_eq!(
             call("viewer", Method::POST).await.status(),
-            StatusCode::FORBIDDEN
+            StatusCode::NOT_FOUND
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("viewer", Method::GET).await.status(), StatusCode::OK);

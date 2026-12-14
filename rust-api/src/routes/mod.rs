@@ -19,8 +19,8 @@ pub mod articles;
 pub mod audit_logs;
 #[path = "auth_sql.rs"]
 pub mod auth;
-pub mod content;
 pub(crate) mod checkout_validation;
+pub mod content;
 pub mod dashboard;
 pub mod deposits;
 pub mod digiflazz_seller;
@@ -532,6 +532,15 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route(
             "/v2/guest-transactions/{id}/confirm",
             post(guest_transactions::confirm_admin),
+        )
+        .route(
+            "/v2/guest-transactions/{id}/refund",
+            post(guest_transactions::record_refund).layer(DefaultBodyLimit::max(guest_transactions::MAX_REFUND_JSON_BYTES)),
+        )
+        .route(
+            "/v2/guest-transactions/{id}/refund/proof",
+            get(guest_transactions::download_refund_proof).post(guest_transactions::attach_refund_proof)
+                .layer(DefaultBodyLimit::max(guest_transactions::MAX_REFUND_JSON_BYTES)),
         )
         .route(
             "/v2/guest-transactions/{id}/status",

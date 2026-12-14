@@ -879,6 +879,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn combined_gateway_keeps_account_guards_on_shared_report_paths() {
+        let upstream =
+            Upstream::new("http://127.0.0.1:1", "fixture-secret-only-for-local-tests").unwrap();
+        let config = Config(Arc::new(Settings {
+            upstream: upstream.clone(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "combined-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(b"fixture-only"),
+        }));
+        let app = crate::router(
+            Default::default(),
+            Default::default(),
+            upstream,
+            Some(config),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in [
+            "vouchers",
+            "dashboard/ops-snapshot",
+            "products/admin/all",
+            "payment-methods/active",
+        ] {
+            let response = client
+                .get(format!("http://{addr}/api/v2/{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        task.abort();
+    }
+    #[tokio::test]
     async fn session_admission_checks_cookie_pair_origin_csrf_and_redis() {
         let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = Upstream::new(

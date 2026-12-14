@@ -29,8 +29,12 @@ async fn forward(config: Config, request: Request, path: &'static str) -> Respon
     let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
         return message(StatusCode::BAD_REQUEST, "Bad Request");
     };
-    let signature = single(&parts.headers, "x-hub-signature");
-    if parts.headers.contains_key("x-hub-signature") && signature.is_none() {
+    let signature_header = match path {
+        "/webhook/digiflazz" => "x-hub-signature",
+        _ => "x-tokovoucher-authorization",
+    };
+    let signature = single(&parts.headers, signature_header);
+    if parts.headers.contains_key(signature_header) && signature.is_none() {
         return message(StatusCode::UNAUTHORIZED, "Invalid signature");
     }
     let mut buckets = vec![(format!("vendor-webhook:/api/v2{path}:{ip}"), 120)];
@@ -76,7 +80,7 @@ async fn forward(config: Config, request: Request, path: &'static str) -> Respon
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-forwarded-for", ip.to_string());
     if let Some(signature) = signature {
-        outbound = outbound.header("x-hub-signature", signature);
+        outbound = outbound.header(signature_header, signature);
     }
     let mut response = match outbound.body(bytes).send().await {
         Ok(upstream) => {

@@ -30,7 +30,9 @@ use super::idempotency::{
 };
 use super::provider::{load_guest_product_by_code, product_validation_config};
 use super::utils::{normalize_payload_text, normalize_phone};
-use crate::routes::checkout_validation::{normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules};
+use crate::routes::checkout_validation::{
+    normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules,
+};
 use super::*;
 
 const GUEST_CREATE_MESSAGE: &str = "Transaction created, please complete payment";
@@ -198,6 +200,31 @@ pub async fn create_public(
     ) {
         return status_message(StatusCode::BAD_REQUEST, message);
     }
+    let tokovoucher = product
+        .vendor_name
+        .trim()
+        .eq_ignore_ascii_case("tokovoucher");
+    if tokovoucher
+        && (product.code != "CEKFF"
+            || product.vendor_sku != "CEKFF"
+            || !normalized.server_id.is_empty())
+    {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk Toko Voucher ini tidak tersedia untuk checkout guest",
+        );
+    }
+    let digiflazz = product.vendor_name.trim().eq_ignore_ascii_case("digiflazz");
+    if digiflazz
+        && (!matches!(product.code.as_str(), "s100" | "s120" | "s14" | "chgs")
+            || product.code != product.vendor_sku
+            || !normalized.server_id.is_empty())
+    {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk Digiflazz ini tidak tersedia untuk checkout guest",
+        );
+    }
     let issues = product_purchase_issues(&state.pg_pool, &product).await;
     if !issues.is_empty() {
         return status_message_owned(
@@ -240,13 +267,54 @@ pub async fn create_public(
             "Only bank transfer is allowed for guest checkout",
         );
     }
-    let base_price = product_price_for_level(
-        &product,
+    if digiflazz || tokovoucher {
+        let configured = sqlx::query_scalar::<_, bool>("SELECT trim(account_number)<>'' AND trim(account_name)<>'' FROM payment_methods WHERE id=$1")
+            .bind(payment_method_id).fetch_optional(&state.pg_pool).await;
+        match configured {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                return status_message(StatusCode::BAD_REQUEST, "Rekening transfer belum tersedia")
+            }
+            Err(_) => return internal_error(),
+        }
+    }
+    if tokovoucher {
+        let bca = sqlx::query_scalar::<_, bool>(
+            "SELECT name='BCA' AND use_unique_code FROM payment_methods WHERE id=$1",
+        )
+        .bind(payment_method_id)
+        .fetch_optional(&state.pg_pool)
+        .await;
+        match bca {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                return status_message(
+                    StatusCode::BAD_REQUEST,
+                    "CEKFF guest hanya menerima transfer BCA dengan kode unik",
+                )
+            }
+            Err(_) => return internal_error(),
+        }
+    }
+    let level = if digiflazz && product.code == "chgs" {
+        "basic"
+    } else {
         member
             .as_ref()
             .map(|access| access.level.as_str())
-            .unwrap_or("basic"),
-    );
+            .unwrap_or("basic")
+    };
+    if tokovoucher && (normalized.use_flash_sale || !normalized.voucher_code.is_empty()) {
+        return status_message(
+            StatusCode::BAD_REQUEST,
+            "Tarif guest CEKFF tidak berlaku untuk voucher atau flash sale",
+        );
+    }
+    let base_price = if tokovoucher {
+        10_000
+    } else {
+        product_price_for_level(&product, level)
+    };
     if base_price <= 0 {
         return status_message(StatusCode::BAD_REQUEST, "Product is not available");
     }
@@ -319,6 +387,16 @@ pub async fn create_public(
             }
             Err(response) => return response,
         }
+    };
+    let digiflazz_cost = if digiflazz {
+        match sqlx::query_scalar::<_, i64>("SELECT cost_price::bigint FROM products WHERE id=$1 AND status AND vendor_sku=$2 AND lower(trim(vendor_name))='digiflazz' AND cost_price BETWEEN 1 AND LEAST($3::bigint,2147483647) AND cost_price=trunc(cost_price) FOR SHARE")
+            .bind(product.id).bind(&product.vendor_sku).bind(price).fetch_optional(&mut *tx).await {
+            Ok(Some(cost)) => Some(cost),
+            Ok(None) => return status_message(StatusCode::BAD_REQUEST, "Harga akhir produk Digiflazz tidak tersedia"),
+            Err(_) => return internal_error(),
+        }
+    } else {
+        None
     };
 
     let admin_fee = (payment_method_admin_fee(&state.pg_pool, payment_method_id)
@@ -404,7 +482,13 @@ pub async fn create_public(
     }
     if sqlx::query("INSERT INTO guest_transaction_status_events(transaction_id,status,payload) VALUES($1,'pending',$2)")
         .bind(transaction_id).bind(serde_json::json!({"source":"guest_checkout","invoiceNumber":invoice_number})).execute(&mut *tx).await.is_err() { return internal_error(); }
-    let provider_job = serde_json::json!({"guestTransactionId":transaction_id,"invoiceNumber":invoice_number,"productId":product.id,"productCode":product.code,"sku":product.vendor_sku,"target":normalized.target,"serverId":normalized.server_id,"amount":price,"source":"guest"});
+    let mut provider_job = serde_json::json!({"guestTransactionId":transaction_id,"invoiceNumber":invoice_number,"productId":product.id,"productCode":product.code,"sku":product.vendor_sku,"target":normalized.target,"serverId":normalized.server_id,"amount":price,"source":"guest"});
+    if let Some(cost) = digiflazz_cost {
+        provider_job["digiflazzMaxPrice"] = serde_json::json!(cost);
+    }
+    if tokovoucher {
+        provider_job["provider"] = serde_json::json!("tokovoucher");
+    }
     if sqlx::query("INSERT INTO provider_outbox(ref_id,payload,state) VALUES($1,$2,'pending')")
         .bind(&invoice_number)
         .bind(&provider_job)

@@ -112,7 +112,7 @@ pub(super) async fn sql_transaction_items(
         )
             .into_response());
     }
-    let mut qb=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT t.id,t.user_id,t.product_id,t.reference_id,t.amount,t.status,t.refunded,t.snapshot,t.source,t.created_at,t.updated_at,t.status_updated_at,t.status_update_note,t.status_updated_by,t.vendor_trx_id,t.sn,t.message,t.refunded_at,t.refund_reason, u.name user_name,u.email user_email,u.role user_role, p.name product_name,p.code product_code,p.category product_category,p.brand product_brand,p.vendor_name product_vendor, su.name status_user_name,su.email status_user_email,su.role status_user_role, COUNT(*) OVER() AS total, COUNT(*) FILTER(WHERE t.status='pending') OVER() AS pending,COUNT(*) FILTER(WHERE t.status='processing') OVER() AS processing,COUNT(*) FILTER(WHERE t.status='success') OVER() AS success,COUNT(*) FILTER(WHERE t.status='failed') OVER() AS failed,COALESCE(SUM(t.amount) OVER(),0) AS amount_total FROM financial_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN products p ON p.id=t.product_id LEFT JOIN users su ON su.id=t.status_updated_by WHERE t.kind='member'");
+    let mut qb=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT t.id,t.user_id,t.product_id,t.reference_id,t.target,t.discount_voucher_code,t.discount_amount,t.base_amount,t.amount,t.status,t.refunded,t.snapshot,t.source,t.created_at,t.updated_at,t.status_updated_at,t.status_update_note,t.status_updated_by,t.vendor_trx_id,t.sn,t.message,t.refunded_at,t.refund_reason, u.name user_name,u.email user_email,u.role user_role, p.name product_name,p.code product_code,p.category product_category,p.brand product_brand,p.vendor_name product_vendor, su.name status_user_name,su.email status_user_email,su.role status_user_role, COUNT(*) OVER() AS total, COUNT(*) FILTER(WHERE t.status='pending') OVER() AS pending,COUNT(*) FILTER(WHERE t.status='processing') OVER() AS processing,COUNT(*) FILTER(WHERE t.status='success') OVER() AS success,COUNT(*) FILTER(WHERE t.status='failed') OVER() AS failed,COALESCE(SUM(t.amount) OVER(),0)::bigint AS amount_total FROM financial_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN products p ON p.id=t.product_id LEFT JOIN users su ON su.id=t.status_updated_by WHERE t.kind='member'");
     if !status.is_empty() {
         qb.push(" AND t.status=").push_bind(status);
     } else if default_actionable && scope != "all" {
@@ -144,21 +144,21 @@ pub(super) async fn sql_transaction_items(
         );
         qb.push(" AND (t.id::text ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR COALESCE(t.vendor_trx_id,'') ILIKE ")
+            .push(" ESCAPE E'\\\\' OR COALESCE(t.vendor_trx_id,'') ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR COALESCE(t.snapshot->>'customerRefId','') ILIKE ")
+            .push(" ESCAPE E'\\\\' OR COALESCE(t.snapshot->>'customerRefId','') ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR t.target ILIKE ")
+            .push(" ESCAPE E'\\\\' OR t.target ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR COALESCE(u.name,'') ILIKE ")
+            .push(" ESCAPE E'\\\\' OR COALESCE(u.name,'') ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR COALESCE(u.email,'') ILIKE ")
+            .push(" ESCAPE E'\\\\' OR COALESCE(u.email,'') ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR p.name ILIKE ")
+            .push(" ESCAPE E'\\\\' OR p.name ILIKE ")
             .push_bind(term.clone())
-            .push(" ESCAPE '\\\\' OR p.code ILIKE ")
+            .push(" ESCAPE E'\\\\' OR p.code ILIKE ")
             .push_bind(term)
-            .push(" ESCAPE '\\\\')");
+            .push(" ESCAPE E'\\\\')");
     }
     for (field, value) in [
         ("p.category", query.category.as_deref()),
@@ -173,7 +173,7 @@ pub(super) async fn sql_transaction_items(
                     "%{}%",
                     value.replace('%', "\\%").replace('_', "\\_")
                 ))
-                .push(" ESCAPE '\\\\'");
+                .push(" ESCAPE E'\\\\'");
         }
     }
     qb.push(" ORDER BY t.created_at DESC LIMIT ")

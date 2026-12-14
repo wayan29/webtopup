@@ -1468,6 +1468,7 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.get('/guest-transactions', { preHandler: [authenticate, hasPermission('viewTransactions')] }, proxyRequest);
     app.post('/guest-transactions', { preHandler: [requireCriticalIdempotencyKey, guestTransactionRateLimit] }, proxyRequest);
     app.post('/guest-transactions/:id/confirm', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
+    app.post('/guest-transactions/:id/refund', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('finance.refund'), adminFinancialMutationRateLimit] }, proxyRequest);
     app.post('/guest-transactions/:id/cancel', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
     app.put('/guest-transactions/:id/status', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
     app.get('/leaderboard', proxyRequest);

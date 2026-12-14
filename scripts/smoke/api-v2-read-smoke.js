@@ -250,7 +250,6 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
-    signWebhook: true,
   },
   {
     name: 'direct rust digiflazz balance proxy rejection',

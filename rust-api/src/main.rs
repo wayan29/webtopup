@@ -32,6 +32,65 @@ async fn main() -> anyhow::Result<()> {
 
     let mut state = state::AppState::from_env().await?;
     verify_sql_schema(&state.pg_pool).await?;
+    if env::args().nth(1).as_deref() == Some("tokovoucher-dispatch") {
+        let worker = routes::transactions::tokovoucher_dispatch::Worker::from_env()?;
+        tokio::select! {
+            _ = worker.run(&state.pg_pool) => {},
+            _ = shutdown_signal() => {},
+        }
+        telemetry.shutdown();
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("digiflazz-dispatch") {
+        let worker = routes::transactions::dispatch::Digiflazz::from_env()?;
+        let work = worker.run(&state.pg_pool);
+        tokio::pin!(work);
+        tokio::select! {
+            _ = &mut work => {},
+            _ = shutdown_signal() => {},
+        }
+        telemetry.shutdown();
+        return Ok(());
+    }
+    if let Some(provider) = match env::args().nth(1).as_deref() {
+        Some("digiflazz-settlement") => Some("digiflazz"),
+        Some("tokovoucher-settlement") => Some("tokovoucher"),
+        _ => None,
+    } {
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("Provider settlement must listen on loopback");
+        }
+        if provider == "digiflazz" {
+            anyhow::ensure!(
+                env::var("DIGIFLAZZ_RELAY_SECRET").is_ok_and(|v| v.trim().len() >= 32),
+                "Digiflazz relay secret must be configured"
+            );
+        } else {
+            for key in [
+                "TOKOVOUCHER_SETTLEMENT_MEMBER",
+                "TOKOVOUCHER_SETTLEMENT_SECRET",
+            ] {
+                anyhow::ensure!(
+                    env::var(key).is_ok_and(|v| !v.trim().is_empty()),
+                    "{key} must be configured"
+                );
+            }
+        }
+        let app = axum::Router::new()
+            .route(
+                &format!("/v2/webhook/{provider}"),
+                axum::routing::post(routes::webhooks::receive),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        info!(%addr, provider, "Provider settlement listening");
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        telemetry.shutdown();
+        return Ok(());
+    }
 
     routes::settings::ensure_site_config_foundation_indexes(&state.pg_pool)
         .await
@@ -79,12 +138,17 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    let dispatch = (env::var("PROVIDER_OUTBOX_ENABLED").as_deref() == Ok("true"))
+        .then(|| tokio::spawn(routes::transactions::dispatch::run(Arc::clone(&state))));
 
     info!(%addr, "API v2 listening");
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
     scheduler.abort();
+    if let Some(dispatch) = dispatch {
+        dispatch.abort();
+    }
     result.context("API v2 server failed")?;
 
     telemetry.shutdown();
