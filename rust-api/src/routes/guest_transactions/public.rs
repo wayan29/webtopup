@@ -22,8 +22,9 @@ use crate::{
 
 use super::checkout::{
     active_maintenance_message, generate_invoice_number, guest_checkout_enabled,
-    is_bank_transfer_category, is_operational_now, product_price_for_level,
-    product_purchase_issues, resolve_payment_category, resolve_payment_method,
+    is_bank_transfer_category, is_operational_now, prepare_guest_checkout_dispatch,
+    product_price_for_level, product_purchase_issues, resolve_payment_category,
+    resolve_payment_method, GuestCheckoutValidationError,
 };
 use super::idempotency::{
     digest_guest_idempotency_key, guest_checkout_digest, GuestCheckoutFingerprint,
@@ -31,9 +32,7 @@ use super::idempotency::{
 use super::provider::{load_guest_product_by_code, product_validation_config};
 use super::utils::{normalize_payload_text, normalize_phone};
 use super::*;
-use crate::routes::checkout_validation::{
-    normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules,
-};
+use crate::routes::checkout_validation::normalize_checkout_whatsapp;
 
 const GUEST_CREATE_MESSAGE: &str = "Transaction created, please complete payment";
 
@@ -187,46 +186,34 @@ pub async fn create_public(
         Some(_) => return status_message(StatusCode::BAD_REQUEST, "Product is unavailable"),
         None => return status_message(StatusCode::NOT_FOUND, "Product not found"),
     };
-    let operator_rules = OperatorInputRules {
-        validation_type: &product.operator_validation_type,
-        user_id_type: &product.operator_user_id_type,
-        has_server_id: product.operator_has_server_id,
-    };
-    // Keep the original request fingerprint for replays, but persist the provider format.
-    normalized.target = match validate_checkout_target(
+    // Keep the original request fingerprint for replays, but persist only the
+    // canonical target/provider pair that a live dispatcher can claim.
+    let prepared = match prepare_guest_checkout_dispatch(
         &normalized.target,
         &product.validation,
-        Some(&operator_rules),
+        &product.operator_validation_type,
+        &product.operator_user_id_type,
+        product.operator_has_server_id,
         &normalized.server_id,
+        &product.vendor_name,
+        &product.code,
+        &product.vendor_sku,
     ) {
-        Ok(target) => target,
-        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+        Ok(prepared) => prepared,
+        Err(GuestCheckoutValidationError::InvalidTarget(message)) => {
+            return status_message(StatusCode::BAD_REQUEST, message);
+        }
+        Err(GuestCheckoutValidationError::UnsupportedProvider) => {
+            return status_message(
+                StatusCode::FORBIDDEN,
+                "Produk ini belum didukung untuk checkout guest",
+            );
+        }
     };
-    let tokovoucher = product
-        .vendor_name
-        .trim()
-        .eq_ignore_ascii_case("tokovoucher");
-    if tokovoucher
-        && (product.code != "CEKFF"
-            || product.vendor_sku != "CEKFF"
-            || !normalized.server_id.is_empty())
-    {
-        return status_message(
-            StatusCode::FORBIDDEN,
-            "Produk Toko Voucher ini tidak tersedia untuk checkout guest",
-        );
-    }
-    let digiflazz = product.vendor_name.trim().eq_ignore_ascii_case("digiflazz");
-    if digiflazz
-        && (!matches!(product.code.as_str(), "s100" | "s120" | "s14" | "chgs")
-            || product.code != product.vendor_sku
-            || !normalized.server_id.is_empty())
-    {
-        return status_message(
-            StatusCode::FORBIDDEN,
-            "Produk Digiflazz ini tidak tersedia untuk checkout guest",
-        );
-    }
+    normalized.target = prepared.target;
+    let provider = prepared.provider;
+    let tokovoucher = provider == "tokovoucher";
+    let digiflazz = provider == "digiflazz";
     let issues = product_purchase_issues(&state.pg_pool, &product).await;
     if !issues.is_empty() {
         return status_message_owned(
