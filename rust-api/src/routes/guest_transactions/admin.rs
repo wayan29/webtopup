@@ -42,12 +42,26 @@ pub async fn admin_list(
     let limit = parse_positive_i64(query.limit.as_deref(), 20, MAX_LIMIT);
     let offset = (page - 1) * limit;
     let search = query.search.as_deref().unwrap_or("").trim();
-    let rows = match sqlx::query("SELECT gt.*,p.code product_code,p.name product_name,p.category product_category,p.brand product_brand,p.vendor_name,u.name user_name,u.email user_email,pm.name payment_method_name,pc.name payment_category_name,pm.account_name,pm.account_number FROM guest_transactions gt JOIN products p ON p.id=gt.product_id LEFT JOIN users u ON u.id=gt.user_id JOIN payment_methods pm ON pm.id=gt.payment_method_id LEFT JOIN payment_categories pc ON pc.id=pm.category_id WHERE ($1='' OR gt.invoice_number ILIKE '%'||$1||'%' OR gt.target ILIKE '%'||$1||'%' OR gt.whatsapp ILIKE '%'||$1||'%' OR p.name ILIKE '%'||$1||'%') AND ($2::text IS NULL OR gt.payment_status=$2) AND ($3::text IS NULL OR gt.transaction_status=$3) ORDER BY gt.created_at DESC LIMIT $4 OFFSET $5")
-        .bind(search).bind(query.payment_status.as_deref()).bind(query.transaction_status.as_deref()).bind(limit).bind(offset).fetch_all(&state.pg_pool).await {
+    let follow_up = query.follow_up.map(FollowUp::key);
+    let (cases, filter) = (follow_up::CASES, follow_up::FILTER);
+    let list = format!("{cases} SELECT gt.*,c.refund,p.code product_code,p.name product_name,p.category product_category,p.brand product_brand,p.vendor_name,u.name user_name,u.email user_email,pm.name payment_method_name,pc.name payment_category_name,pm.account_name,pm.account_number FROM guest_transactions gt JOIN cases c ON c.id=gt.id JOIN products p ON p.id=gt.product_id LEFT JOIN users u ON u.id=gt.user_id JOIN payment_methods pm ON pm.id=gt.payment_method_id LEFT JOIN payment_categories pc ON pc.id=pm.category_id {filter} ORDER BY gt.created_at DESC,gt.id DESC LIMIT $5 OFFSET $6");
+    let rows = match sqlx::query(&list)
+        .bind(search)
+        .bind(query.payment_status.as_deref())
+        .bind(query.transaction_status.as_deref())
+        .bind(follow_up)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.pg_pool)
+        .await
+    {
         Ok(rows) => rows,
         Err(_) => return internal_error(),
     };
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM guest_transactions gt JOIN products p ON p.id=gt.product_id WHERE ($1='' OR gt.invoice_number ILIKE '%'||$1||'%' OR gt.target ILIKE '%'||$1||'%' OR gt.whatsapp ILIKE '%'||$1||'%' OR p.name ILIKE '%'||$1||'%') AND ($2::text IS NULL OR gt.payment_status=$2) AND ($3::text IS NULL OR gt.transaction_status=$3)").bind(search).bind(query.payment_status.as_deref()).bind(query.transaction_status.as_deref()).fetch_one(&state.pg_pool).await.unwrap_or(0);
+    let total: i64 = match sqlx::query_scalar(&format!("{cases} SELECT COUNT(*) FROM guest_transactions gt JOIN cases c ON c.id=gt.id JOIN products p ON p.id=gt.product_id {filter}")).bind(search).bind(query.payment_status.as_deref()).bind(query.transaction_status.as_deref()).bind(follow_up).fetch_one(&state.pg_pool).await {
+        Ok(total) => total,
+        Err(_) => return internal_error(),
+    };
     let items = rows
         .into_iter()
         .map(guest_transaction_item_from_row)
@@ -57,6 +71,10 @@ pub async fn admin_list(
         .await
     {
         Ok(summary) => summary,
+        Err(_) => return internal_error(),
+    };
+    let follow_up_counts = match follow_up::counts(&state.pg_pool).await {
+        Ok(counts) => counts,
         Err(_) => return internal_error(),
     };
     Json(GuestTransactionsResponse {
@@ -72,6 +90,7 @@ pub async fn admin_list(
             },
         },
         summary,
+        follow_up_counts,
     })
     .into_response()
 }
@@ -139,40 +158,68 @@ pub async fn confirm_admin(
         Ok(Some(id)) => id,
         Ok(None) | Err(_) => return internal_error(),
     };
-    let claimed = match sqlx::query("UPDATE guest_transactions SET payment_status='paid',paid_at=now(),transaction_status='processing',vendor_trx_id=$2,status_updated_by=$3,status_updated_at=now(),status_update_note=$4,updated_at=now() WHERE id=$1 AND payment_status='waiting_payment' AND transaction_status='pending' RETURNING product_id,target,server_id")
+    let queued = sqlx::query("UPDATE guest_transactions g SET payment_status='paid',paid_at=now(),transaction_status='processing',provider_ref=(CASE WHEN o.payload->>'provider'='tokovoucher' THEN 'TV' ELSE 'DG' END)||replace(g.id::text,'-',''),status_updated_by=$2,status_updated_at=now(),status_update_note=$3,updated_at=now() FROM provider_outbox o WHERE g.id=$1 AND g.payment_status='waiting_payment' AND g.transaction_status='pending' AND g.expired_at>now() AND g.provider_ref IS NULL AND o.ref_id=g.invoice_number AND o.state='pending' AND o.payload->>'guestTransactionId'=g.id::text AND (o.payload ? 'digiflazzMaxPrice' OR (o.payload->>'provider'='tokovoucher' AND o.payload->>'sku'='CEKFF' AND o.payload->>'productCode'='CEKFF'))")
+        .bind(transaction_id).bind(actor_id).bind(build_action_note("Pembayaran guest dikonfirmasi; pesanan masuk antrean provider", note.as_deref())).execute(&state.pg_pool).await;
+    let queued = match queued {
+        Ok(result) => result.rows_affected() == 1,
+        Err(_) => return internal_error(),
+    };
+    if !queued {
+        let claimed = match sqlx::query("UPDATE guest_transactions g SET payment_status='paid',paid_at=now(),transaction_status='processing',vendor_trx_id=$2,status_updated_by=$3,status_updated_at=now(),status_update_note=$4,updated_at=now() FROM products p WHERE g.id=$1 AND g.product_id=p.id AND g.payment_status='waiting_payment' AND g.transaction_status='pending' AND lower(trim(p.vendor_name)) NOT IN ('digiflazz','tokovoucher') RETURNING g.product_id,g.target,g.server_id")
         .bind(transaction_id).bind(&ref_id).bind(actor_id).bind(build_action_note("Pembayaran guest dikonfirmasi manual dan dikirim ke vendor",note.as_deref())).fetch_optional(&state.pg_pool).await { Ok(Some(row)) => row, Ok(None) => return status_message(StatusCode::CONFLICT,"Transaksi guest tidak dapat dikonfirmasi"), Err(_) => return internal_error() };
-    let product_id: uuid::Uuid = claimed.get("product_id");
-    let target: String = claimed.get("target");
-    let server_id: String = claimed.get("server_id");
-    if let Some(product) = load_guest_product_document(&state.pg_pool, product_id).await {
-        if let Some(config) =
-            product_validation_config_json(&json!({"validation": product.validation}))
-        {
-            let result = run_paid_validation(&config, &target, &server_id).await;
-            let (status, message) = match result.status {
-                PaidValidationStatus::Success => {
-                    ("success", format!("Validasi berhasil: {}", result.message))
+        let product_id: uuid::Uuid = claimed.get("product_id");
+        let target: String = claimed.get("target");
+        let server_id: Option<String> = claimed.get("server_id");
+        let server_id = server_id.as_deref().unwrap_or_default();
+        if let Some(product) = load_guest_product_document(&state.pg_pool, product_id).await {
+            if let Some(config) =
+                product_validation_config_json(&json!({"validation": product.validation}))
+            {
+                let result = run_paid_validation(&config, &target, server_id).await;
+                let (status, message) = match result.status {
+                    PaidValidationStatus::Success => {
+                        ("success", format!("Validasi berhasil: {}", result.message))
+                    }
+                    PaidValidationStatus::Failed => (
+                        "failed",
+                        format!("Validasi otomatis gagal: {}", result.message),
+                    ),
+                    PaidValidationStatus::ProviderError => (
+                        "pending",
+                        format!("Validasi otomatis tertunda: {}", result.message),
+                    ),
+                };
+                let _ = sqlx::query("UPDATE guest_transactions SET transaction_status=$2,sn=COALESCE($3,sn),status_updated_by=$4,status_updated_at=now(),status_update_note=$5,updated_at=now() WHERE id=$1 AND transaction_status='processing'").bind(transaction_id).bind(status).bind(result.sn).bind(actor_id).bind(build_action_note(&message,note.as_deref())).execute(&state.pg_pool).await;
+            } else {
+                let Some(product) = load_guest_provider_product(&state.pg_pool, product_id).await
+                else {
+                    return internal_error();
+                };
+                let Some(provider) =
+                    crate::routes::transactions::provider::dispatch_provider(&product.vendor_name)
+                else {
+                    return status_message(
+                        StatusCode::CONFLICT,
+                        "Provider transaksi guest tidak didukung",
+                    );
+                };
+                match sqlx::query("UPDATE guest_transactions SET provider_ref=$2, snapshot=jsonb_set(snapshot,'{dispatchProvider}',to_jsonb($3::text)) WHERE id=$1 AND transaction_status='processing' AND payment_status='paid'")
+                .bind(transaction_id).bind(&ref_id).bind(provider).execute(&state.pg_pool).await {
+                Ok(result) if result.rows_affected() == 1 => {},
+                Ok(_) => return status_message(StatusCode::CONFLICT,"Transaksi guest tidak dapat dikirim"),
+                Err(_) => return internal_error(),
+            }
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    top_up_guest_vendor(&state, &ref_id, &target, server_id, &product),
+                )
+                .await
+                {
+                    Ok(Ok(result)) => {
+                        let _=sqlx::query("UPDATE guest_transactions SET transaction_status=$2,vendor_trx_id=COALESCE($3,vendor_trx_id),sn=COALESCE($4,sn),status_updated_by=$5,status_updated_at=now(),status_update_note=$6,updated_at=now() WHERE id=$1 AND transaction_status='processing'").bind(transaction_id).bind(result.status).bind(result.vendor_trx_id).bind(result.sn).bind(actor_id).bind(build_action_note("Pembayaran guest dikonfirmasi manual dan dikirim ke vendor",note.as_deref())).execute(&state.pg_pool).await;
+                    }
+                    _ => {}
                 }
-                PaidValidationStatus::Failed => (
-                    "failed",
-                    format!("Validasi otomatis gagal: {}", result.message),
-                ),
-                PaidValidationStatus::ProviderError => (
-                    "pending",
-                    format!("Validasi otomatis tertunda: {}", result.message),
-                ),
-            };
-            let _ = sqlx::query("UPDATE guest_transactions SET transaction_status=$2,sn=COALESCE($3,sn),status_updated_by=$4,status_updated_at=now(),status_update_note=$5,updated_at=now() WHERE id=$1 AND transaction_status='processing'").bind(transaction_id).bind(status).bind(result.sn).bind(actor_id).bind(build_action_note(&message,note.as_deref())).execute(&state.pg_pool).await;
-        } else {
-            let Some(product) = load_guest_provider_product(&state.pg_pool, product_id).await
-            else {
-                return internal_error();
-            };
-            match top_up_guest_vendor(&state, &ref_id, &target, &server_id, &product).await {
-                Ok(result) => {
-                    let _=sqlx::query("UPDATE guest_transactions SET transaction_status=$2,vendor_trx_id=COALESCE($3,vendor_trx_id),sn=COALESCE($4,sn),status_updated_by=$5,status_updated_at=now(),status_update_note=$6,updated_at=now() WHERE id=$1 AND transaction_status='processing'").bind(transaction_id).bind(result.status).bind(result.vendor_trx_id).bind(result.sn).bind(actor_id).bind(build_action_note("Pembayaran guest dikonfirmasi manual dan dikirim ke vendor",note.as_deref())).execute(&state.pg_pool).await;
-                }
-                Err(_) => {}
             }
         }
     }

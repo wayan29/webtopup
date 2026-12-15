@@ -109,17 +109,43 @@ impl AppState {
     }
 }
 
-async fn connect_postgres() -> anyhow::Result<sqlx::PgPool> {
-    let database_url = env::var("DATABASE_URL").context("DATABASE_URL must be configured")?;
-    let expected =
-        env::var("SQL_DATABASE").context("SQL_DATABASE must identify the target database")?;
-    let url = url::Url::parse(&database_url).context("DATABASE_URL must be a PostgreSQL URL")?;
-    if !matches!(url.scheme(), "postgres" | "postgresql")
-        || url.path().trim_start_matches('/') != expected
-        || !expected.starts_with("webtopup_ci_")
-    {
+const PRODUCTION_SQL_DATABASE: &str = "webtopup_pg_dev";
+
+fn valid_database_target(database_url: &str, expected: &str) -> bool {
+    let Ok(url) = url::Url::parse(database_url) else {
+        return false;
+    };
+    let database_name = url.path().trim_start_matches('/');
+    let valid_ci_database =
+        expected.starts_with("webtopup_ci_") && expected.len() > "webtopup_ci_".len();
+    let valid_backup_clone =
+        expected.starts_with("webtopup_backup_") && expected.len() > "webtopup_backup_".len();
+    let allowed_name =
+        expected == PRODUCTION_SQL_DATABASE || valid_ci_database || valid_backup_clone;
+    matches!(url.scheme(), "postgres" | "postgresql") && database_name == expected && allowed_name
+}
+
+fn expected_database_name(database_url: &str, configured: Option<&str>) -> anyhow::Result<String> {
+    let expected = match configured {
+        Some(database) => database.to_string(),
+        None => {
+            let url =
+                url::Url::parse(database_url).context("DATABASE_URL must be a PostgreSQL URL")?;
+            if url.path().trim_start_matches('/') != PRODUCTION_SQL_DATABASE {
+                anyhow::bail!("SQL_DATABASE must identify the target database");
+            }
+            PRODUCTION_SQL_DATABASE.to_string()
+        }
+    };
+    if !valid_database_target(database_url, &expected) {
         anyhow::bail!("SQL candidate database target rejected");
     }
+    Ok(expected)
+}
+
+async fn connect_postgres() -> anyhow::Result<sqlx::PgPool> {
+    let database_url = env::var("DATABASE_URL").context("DATABASE_URL must be configured")?;
+    let expected = expected_database_name(&database_url, env::var("SQL_DATABASE").ok().as_deref())?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(10)
         .min_connections(1)
@@ -171,6 +197,97 @@ fn secret_from_env(name: &str) -> anyhow::Result<String> {
     Ok(secret)
 }
 
+#[cfg(test)]
+mod database_target_tests {
+    use super::*;
+
+    #[test]
+    fn database_target_allows_only_named_production_or_ci_databases() {
+        assert!(valid_database_target(
+            "postgres://user:pass@localhost/webtopup_pg_dev",
+            "webtopup_pg_dev"
+        ));
+        assert!(valid_database_target(
+            "postgres://user:pass@localhost/webtopup_ci_vendor_auth",
+            "webtopup_ci_vendor_auth"
+        ));
+        assert!(!valid_database_target(
+            "postgres://user:pass@localhost/webtopup_pg_dev",
+            "webtopup_ci_vendor_auth"
+        ));
+        assert!(!valid_database_target(
+            "postgres://user:pass@localhost/webtopup_pg_other",
+            "webtopup_pg_other"
+        ));
+        assert!(!valid_database_target(
+            "postgres://user:pass@localhost/webtopup_ci_",
+            "webtopup_ci_"
+        ));
+        assert!(!valid_database_target(
+            "mysql://user:pass@localhost/webtopup_pg_dev",
+            "webtopup_pg_dev"
+        ));
+    }
+    #[test]
+    fn named_backup_clone_is_allowed_only_with_an_explicit_matching_target() {
+        let clone_url = "postgres://user:pass@localhost/webtopup_backup_migration_20261210";
+        assert!(valid_database_target(
+            clone_url,
+            "webtopup_backup_migration_20261210"
+        ));
+        assert!(expected_database_name(clone_url, None).is_err());
+        assert!(
+            expected_database_name(clone_url, Some("webtopup_backup_migration_20261210")).is_ok()
+        );
+        assert!(!valid_database_target(
+            "postgres://user:pass@localhost/webtopup_backup_",
+            "webtopup_backup_"
+        ));
+        assert!(!valid_database_target(
+            clone_url,
+            "webtopup_backup_different_clone"
+        ));
+    }
+    #[test]
+    fn production_database_can_be_inferred_but_ci_database_must_be_explicit() {
+        assert_eq!(
+            expected_database_name("postgres://user:pass@localhost/webtopup_pg_dev", None).unwrap(),
+            "webtopup_pg_dev"
+        );
+        assert!(expected_database_name(
+            "postgres://user:pass@localhost/webtopup_ci_vendor_auth",
+            None
+        )
+        .is_err());
+        assert_eq!(
+            expected_database_name(
+                "postgres://user:pass@localhost/webtopup_ci_vendor_auth",
+                Some("webtopup_ci_vendor_auth")
+            )
+            .unwrap(),
+            "webtopup_ci_vendor_auth"
+        );
+        assert!(expected_database_name(
+            "postgres://user:pass@localhost/webtopup_pg_dev",
+            Some("webtopup_ci_vendor_auth")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn explicit_database_target_rejects_unapproved_and_mismatched_targets() {
+        assert!(expected_database_name(
+            "postgres://user:pass@localhost/webtopup_pg_other",
+            Some("webtopup_pg_other")
+        )
+        .is_err());
+        assert!(expected_database_name(
+            "postgres://user:pass@localhost/webtopup_pg_dev",
+            Some("webtopup_pg_other")
+        )
+        .is_err());
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -33,6 +33,7 @@ pub(super) fn guest_transaction_item_from_row(row: sqlx::postgres::PgRow) -> Gue
             .get::<Option<chrono::DateTime<chrono::Utc>>, _>("status_updated_at")
             .map(|v| v.to_rfc3339()),
         status_update_note: row.get("status_update_note"),
+        refund: row.try_get("refund").unwrap_or_default(),
         product: Some(ProductBrief {
             id: row.get::<uuid::Uuid, _>("product_id").to_string(),
             name: row.get("product_name"),

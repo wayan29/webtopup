@@ -52,6 +52,7 @@ jobs:
       PROVIDER_MODE: sandbox
       PROVIDER_SANDBOX_DIGIFLAZZ_BASE_URL: http://127.0.0.1:9020
       PROVIDER_SANDBOX_TOKOVOUCHER_BASE_URL: http://127.0.0.1:9020
+      TOKOVOUCHER_ALLOWLIST: 127.0.0.1
     steps:
       - uses: actions/checkout@v4
 

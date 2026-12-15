@@ -10,7 +10,7 @@ pub(super) async fn load_guest_product_document(
     pool: &sqlx::PgPool,
     product_id: Uuid,
 ) -> Option<GuestProductRow> {
-    sqlx::query("SELECT p.id,p.code,p.name,jsonb_build_object('basic',p.price_basic,'gold',p.price_gold,'platinum',p.price_platinum) AS price,p.status,p.category_id,c.name AS category_name,p.operator_id,o.name AS operator_name,p.product_type_id,p.validation,p.vendor_name,p.vendor_sku FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id WHERE p.id=$1")
+    sqlx::query("SELECT p.id,p.code,p.name,jsonb_build_object('basic',p.price_basic,'gold',p.price_gold,'platinum',p.price_platinum) AS price,p.status,p.category_id,c.name AS category_name,p.operator_id,o.name AS operator_name,p.product_type_id,p.validation,p.vendor_name,p.vendor_sku,COALESCE(o.validation_type,'none') AS operator_validation_type,COALESCE(o.user_id_type,'text') AS operator_user_id_type,COALESCE(o.has_server_id,false) AS operator_has_server_id FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id WHERE p.id=$1")
         .bind(product_id).fetch_optional(pool).await.ok().flatten().map(product_row)
 }
 
@@ -38,6 +38,9 @@ fn product_row(row: sqlx::postgres::PgRow) -> GuestProductRow {
         validation: row.get("validation"),
         vendor_name: row.get("vendor_name"),
         vendor_sku: row.get("vendor_sku"),
+        operator_validation_type: row.get("operator_validation_type"),
+        operator_user_id_type: row.get("operator_user_id_type"),
+        operator_has_server_id: row.get("operator_has_server_id"),
     }
 }
 
@@ -45,7 +48,7 @@ pub(super) async fn load_guest_product_by_code(
     pool: &sqlx::PgPool,
     code: &str,
 ) -> Option<GuestProductRow> {
-    sqlx::query("SELECT p.id,p.code,p.name,jsonb_build_object('basic',p.price_basic,'gold',p.price_gold,'platinum',p.price_platinum) AS price,p.status,p.category_id,c.name AS category_name,p.operator_id,o.name AS operator_name,p.product_type_id,p.validation,p.vendor_name,p.vendor_sku FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id WHERE p.code=$1")
+    sqlx::query("SELECT p.id,p.code,p.name,jsonb_build_object('basic',p.price_basic,'gold',p.price_gold,'platinum',p.price_platinum) AS price,p.status,p.category_id,c.name AS category_name,p.operator_id,o.name AS operator_name,p.product_type_id,p.validation,p.vendor_name,p.vendor_sku,COALESCE(o.validation_type,'none') AS operator_validation_type,COALESCE(o.user_id_type,'text') AS operator_user_id_type,COALESCE(o.has_server_id,false) AS operator_has_server_id FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN operators o ON o.id=p.operator_id WHERE p.code=$1")
         .bind(code).fetch_optional(pool).await.ok().flatten().map(product_row)
 }
 
@@ -163,14 +166,10 @@ async fn top_up_guest_digiflazz(
         }))
         .send()
         .await;
-    let Ok(response) = response else {
-        return Ok(GuestVendorTopUpResult {
-            status: "failed".to_string(),
-            vendor_trx_id: None,
-            message: Some("Connection Error".to_string()),
-            sn: None,
-        });
-    };
+    let response = response
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
     let data = body.get("data").unwrap_or(&body);
     Ok(GuestVendorTopUpResult {
@@ -225,14 +224,10 @@ async fn top_up_guest_tokovoucher(
         }))
         .send()
         .await;
-    let Ok(response) = response else {
-        return Ok(GuestVendorTopUpResult {
-            status: "failed".to_string(),
-            vendor_trx_id: None,
-            message: Some("Connection Error".to_string()),
-            sn: None,
-        });
-    };
+    let response = response
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
     let data = body.get("data").unwrap_or(&body);
     Ok(GuestVendorTopUpResult {

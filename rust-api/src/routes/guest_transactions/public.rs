@@ -31,6 +31,9 @@ use super::idempotency::{
 use super::provider::{load_guest_product_by_code, product_validation_config};
 use super::utils::{normalize_payload_text, normalize_phone};
 use super::*;
+use crate::routes::checkout_validation::{
+    normalize_checkout_whatsapp, validate_checkout_target, OperatorInputRules,
+};
 
 const GUEST_CREATE_MESSAGE: &str = "Transaction created, please complete payment";
 
@@ -58,17 +61,17 @@ struct NormalizedGuestCreate {
 }
 
 impl NormalizedGuestCreate {
-    fn from_payload(payload: &GuestCreatePayload) -> Self {
-        Self {
+    fn from_payload(payload: &GuestCreatePayload) -> Result<Self, &'static str> {
+        Ok(Self {
             product_code: normalize_payload_text(payload.product_code.as_deref()),
             target: normalize_payload_text(payload.target.as_deref()),
             server_id: normalize_payload_text(payload.server_id.as_deref()),
-            whatsapp: normalize_phone(payload.whatsapp.as_deref()),
+            whatsapp: normalize_checkout_whatsapp(payload.whatsapp.as_deref().unwrap_or_default())?,
             email: normalize_payload_text(payload.email.as_deref()),
             payment_method_id: normalize_payload_text(payload.payment_method_id.as_deref()),
             use_flash_sale: payload.use_flash_sale.unwrap_or(false),
             voucher_code: normalize_payload_text(payload.voucher_code.as_deref()).to_uppercase(),
-        }
+        })
     }
 
     fn required_fields_present(&self) -> bool {
@@ -101,7 +104,10 @@ pub async fn create_public(
     if !guest_checkout_enabled(&state.pg_pool).await {
         return status_message(StatusCode::FORBIDDEN, "Guest checkout sedang dinonaktifkan");
     }
-    let normalized = NormalizedGuestCreate::from_payload(&payload);
+    let mut normalized = match NormalizedGuestCreate::from_payload(&payload) {
+        Ok(value) => value,
+        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+    };
     if !normalized.required_fields_present() {
         return status_message(StatusCode::BAD_REQUEST, "Missing required fields");
     }
@@ -181,6 +187,46 @@ pub async fn create_public(
         Some(_) => return status_message(StatusCode::BAD_REQUEST, "Product is unavailable"),
         None => return status_message(StatusCode::NOT_FOUND, "Product not found"),
     };
+    let operator_rules = OperatorInputRules {
+        validation_type: &product.operator_validation_type,
+        user_id_type: &product.operator_user_id_type,
+        has_server_id: product.operator_has_server_id,
+    };
+    // Keep the original request fingerprint for replays, but persist the provider format.
+    normalized.target = match validate_checkout_target(
+        &normalized.target,
+        &product.validation,
+        Some(&operator_rules),
+        &normalized.server_id,
+    ) {
+        Ok(target) => target,
+        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+    };
+    let tokovoucher = product
+        .vendor_name
+        .trim()
+        .eq_ignore_ascii_case("tokovoucher");
+    if tokovoucher
+        && (product.code != "CEKFF"
+            || product.vendor_sku != "CEKFF"
+            || !normalized.server_id.is_empty())
+    {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk Toko Voucher ini tidak tersedia untuk checkout guest",
+        );
+    }
+    let digiflazz = product.vendor_name.trim().eq_ignore_ascii_case("digiflazz");
+    if digiflazz
+        && (!matches!(product.code.as_str(), "s100" | "s120" | "s14" | "chgs")
+            || product.code != product.vendor_sku
+            || !normalized.server_id.is_empty())
+    {
+        return status_message(
+            StatusCode::FORBIDDEN,
+            "Produk Digiflazz ini tidak tersedia untuk checkout guest",
+        );
+    }
     let issues = product_purchase_issues(&state.pg_pool, &product).await;
     if !issues.is_empty() {
         return status_message_owned(
@@ -223,13 +269,54 @@ pub async fn create_public(
             "Only bank transfer is allowed for guest checkout",
         );
     }
-    let base_price = product_price_for_level(
-        &product,
+    if digiflazz || tokovoucher {
+        let configured = sqlx::query_scalar::<_, bool>("SELECT trim(account_number)<>'' AND trim(account_name)<>'' FROM payment_methods WHERE id=$1")
+            .bind(payment_method_id).fetch_optional(&state.pg_pool).await;
+        match configured {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                return status_message(StatusCode::BAD_REQUEST, "Rekening transfer belum tersedia")
+            }
+            Err(_) => return internal_error(),
+        }
+    }
+    if tokovoucher {
+        let bca = sqlx::query_scalar::<_, bool>(
+            "SELECT name='BCA' AND use_unique_code FROM payment_methods WHERE id=$1",
+        )
+        .bind(payment_method_id)
+        .fetch_optional(&state.pg_pool)
+        .await;
+        match bca {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                return status_message(
+                    StatusCode::BAD_REQUEST,
+                    "CEKFF guest hanya menerima transfer BCA dengan kode unik",
+                )
+            }
+            Err(_) => return internal_error(),
+        }
+    }
+    let level = if digiflazz && product.code == "chgs" {
+        "basic"
+    } else {
         member
             .as_ref()
             .map(|access| access.level.as_str())
-            .unwrap_or("basic"),
-    );
+            .unwrap_or("basic")
+    };
+    if tokovoucher && (normalized.use_flash_sale || !normalized.voucher_code.is_empty()) {
+        return status_message(
+            StatusCode::BAD_REQUEST,
+            "Tarif guest CEKFF tidak berlaku untuk voucher atau flash sale",
+        );
+    }
+    let base_price = if tokovoucher {
+        10_000
+    } else {
+        product_price_for_level(&product, level)
+    };
     if base_price <= 0 {
         return status_message(StatusCode::BAD_REQUEST, "Product is not available");
     }
@@ -302,6 +389,16 @@ pub async fn create_public(
             }
             Err(response) => return response,
         }
+    };
+    let digiflazz_cost = if digiflazz {
+        match sqlx::query_scalar::<_, i64>("SELECT cost_price::bigint FROM products WHERE id=$1 AND status AND vendor_sku=$2 AND lower(trim(vendor_name))='digiflazz' AND cost_price BETWEEN 1 AND LEAST($3::bigint,2147483647) AND cost_price=trunc(cost_price) FOR SHARE")
+            .bind(product.id).bind(&product.vendor_sku).bind(price).fetch_optional(&mut *tx).await {
+            Ok(Some(cost)) => Some(cost),
+            Ok(None) => return status_message(StatusCode::BAD_REQUEST, "Harga akhir produk Digiflazz tidak tersedia"),
+            Err(_) => return internal_error(),
+        }
+    } else {
+        None
     };
 
     let admin_fee = (payment_method_admin_fee(&state.pg_pool, payment_method_id)
@@ -387,7 +484,13 @@ pub async fn create_public(
     }
     if sqlx::query("INSERT INTO guest_transaction_status_events(transaction_id,status,payload) VALUES($1,'pending',$2)")
         .bind(transaction_id).bind(serde_json::json!({"source":"guest_checkout","invoiceNumber":invoice_number})).execute(&mut *tx).await.is_err() { return internal_error(); }
-    let provider_job = serde_json::json!({"guestTransactionId":transaction_id,"invoiceNumber":invoice_number,"productId":product.id,"productCode":product.code,"sku":product.vendor_sku,"target":normalized.target,"serverId":normalized.server_id,"amount":price,"source":"guest"});
+    let mut provider_job = serde_json::json!({"guestTransactionId":transaction_id,"invoiceNumber":invoice_number,"productId":product.id,"productCode":product.code,"sku":product.vendor_sku,"target":normalized.target,"serverId":normalized.server_id,"amount":price,"source":"guest"});
+    if let Some(cost) = digiflazz_cost {
+        provider_job["digiflazzMaxPrice"] = serde_json::json!(cost);
+    }
+    if tokovoucher {
+        provider_job["provider"] = serde_json::json!("tokovoucher");
+    }
     if sqlx::query("INSERT INTO provider_outbox(ref_id,payload,state) VALUES($1,$2,'pending')")
         .bind(&invoice_number)
         .bind(&provider_job)
@@ -498,8 +601,10 @@ pub async fn check_public(
         Ok(identity) => identity,
         Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
     };
-    let row = match sqlx::query("SELECT gt.invoice_number,gt.target,gt.server_id,gt.amount,gt.admin_fee,gt.unique_code,gt.total_amount,gt.base_amount,gt.discount_voucher_code,gt.discount_amount,gt.payment_status,gt.transaction_status,gt.expired_at,gt.created_at,gt.sn,p.name product_name,pm.name payment_method_name,pm.account_number,pm.account_name FROM guest_transactions gt JOIN products p ON p.id=gt.product_id JOIN payment_methods pm ON pm.id=gt.payment_method_id WHERE gt.invoice_number=$1 AND gt.whatsapp=$2 LIMIT 1")
-        .bind(invoice_number).bind(&normalized_whatsapp).fetch_optional(&state.pg_pool).await {
+    // Older invoices retain the originally entered prefix; new ones use 08.
+    let canonical = normalize_checkout_whatsapp(&payload.whatsapp).ok();
+    let row = match sqlx::query("SELECT gt.invoice_number,gt.target,gt.server_id,gt.amount,gt.admin_fee,gt.unique_code,gt.total_amount,gt.base_amount,gt.discount_voucher_code,gt.discount_amount,gt.payment_status,gt.transaction_status,gt.expired_at,gt.created_at,gt.sn,p.name product_name,pm.name payment_method_name,pm.account_number,pm.account_name FROM guest_transactions gt JOIN products p ON p.id=gt.product_id JOIN payment_methods pm ON pm.id=gt.payment_method_id WHERE gt.invoice_number=$1 AND gt.whatsapp IN ($2, $3) LIMIT 1")
+        .bind(invoice_number).bind(&normalized_whatsapp).bind(canonical).fetch_optional(&state.pg_pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return transaction_not_found(),
         Err(_) => return internal_error(),
