@@ -32,6 +32,7 @@ import {
 } from '../api/guestCheckoutSubmission';
 import { useAuthStore } from '../store/useAuthStore';
 import { sanitizeRichHtml } from '../lib/sanitizeRichHtml';
+import { destinationError, secondaryTargetError, whatsappError, DESTINATION_MAX_LENGTH, WHATSAPP_MAX_LENGTH } from '../lib/checkoutInput';
 import OperatorIcon from '../components/OperatorIcon';
 import HomeCountdown from '../components/HomeCountdown';
 import TurnstileField, { type TurnstileFieldHandle } from '../components/TurnstileField';
@@ -251,6 +252,9 @@ export default function Order() {
     } | null>(null);
     const [whatsapp, setWhatsapp] = useState('');
     const [showFullDescription, setShowFullDescription] = useState(false);
+    const [destinationTouched, setDestinationTouched] = useState(false);
+    const [serverIdTouched, setServerIdTouched] = useState(false);
+    const [whatsappTouched, setWhatsappTouched] = useState(false);
     const [flashSaleMap, setFlashSaleMap] = useState<Record<string, FlashSaleInfo>>({});
     
     // Validation state
@@ -488,7 +492,19 @@ export default function Order() {
     const selectedValidation = selectedProduct?.validation?.enabled ? selectedProduct.validation : null;
     const targetLabel = selectedValidation?.targetLabel || operator?.userIdLabel || 'Nomor Tujuan';
     const secondaryTargetLabel = selectedValidation?.secondaryTargetLabel || (selectedValidation?.game === 'mobilelegends' ? 'Zone ID' : operator?.serverIdLabel) || 'Server ID';
-    const requiresSecondaryTarget = Boolean(selectedValidation?.secondaryTargetLabel) || selectedValidation?.game === 'mobilelegends' || Boolean(operator?.hasServerId);
+    const validationKind = selectedValidation?.type === 'operator'
+        ? 'operator'
+        : selectedValidation?.type === 'nickname'
+            ? selectedValidation.game || 'none'
+            : operator?.validationType;
+    const requiresSecondaryTarget = Boolean(selectedValidation?.secondaryTargetLabel) || validationKind === 'mobilelegends' || Boolean(operator?.hasServerId);
+    const destinationIssue = destinationError(target, validationKind, operator?.userIdType);
+    const secondaryTargetIssue = requiresSecondaryTarget
+        ? secondaryTargetError(serverId, validationKind === 'mobilelegends' ? 'mobilelegends' : undefined)
+        : null;
+    const whatsappIssue = selectedPayment?._id === 'saldo' ? null : whatsappError(whatsapp);
+    const needsValidation = validationKind && validationKind !== 'none';
+    const canValidate = needsValidation && !destinationIssue && !secondaryTargetIssue;
 
     const handleCopy = (text: string, field: string) => {
         navigator.clipboard.writeText(text);
@@ -498,15 +514,7 @@ export default function Order() {
 
     // Validation function
     const handleValidation = useCallback(async () => {
-        if (!operator || operator.validationType === 'none' || !target.trim()) {
-            return;
-        }
-
-        // For ML, also need serverId
-        if (operator.validationType === 'mobilelegends' && !serverId.trim()) {
-            return;
-        }
-
+        if (!canValidate) return;
         setValidating(true);
         setValidationResult(null);
 
@@ -514,7 +522,7 @@ export default function Order() {
             let endpoint = '';
             let payload: Record<string, string> = {};
 
-            switch (operator.validationType) {
+            switch (validationKind) {
                 case 'freefire':
                     endpoint = '/validate/freefire';
                     payload = { userId: target.trim() };
@@ -545,7 +553,7 @@ export default function Order() {
         } finally {
             setValidating(false);
         }
-    }, [operator, target, serverId]);
+    }, [canValidate, validationKind, target, serverId]);
 
     // Reset validation when target or serverId changes
     const transitionGuestCheckoutSubmission = useCallback((event: Parameters<typeof guestCheckoutSubmissionTransition>[1]) => {
@@ -572,28 +580,21 @@ export default function Order() {
         setValidationChecked(false);
     };
 
-    // Check if validation is required and ready
-    const needsValidation = operator?.validationType && operator.validationType !== 'none';
-    const getMinLength = () => {
-        if (operator?.validationType === 'operator') return 10; // Phone number min 10 digits
-        return 5; // User ID min 5 chars
-    };
-    const canValidate = needsValidation && target.trim().length >= getMinLength() &&
-        (operator?.validationType !== 'mobilelegends' || serverId.trim().length >= 1);
     const showTurnstile = shouldRenderTurnstile(publicSettings);
     const siteKey = turnstileSiteKey(publicSettings);
     const handleSubmit = async () => {
         const normalizedTarget = target.trim();
         const normalizedServerId = serverId.trim();
         const normalizedWhatsapp = whatsapp.trim();
-
-        if (!selectedProduct || !normalizedTarget) {
-            alert('Mohon lengkapi data');
+        if (!selectedProduct || destinationIssue) {
+            setDestinationTouched(true);
+            alert(destinationIssue || 'Mohon lengkapi data');
             return;
         }
 
-        if (requiresSecondaryTarget && !normalizedServerId) {
-            alert(`Mohon isi ${secondaryTargetLabel}`);
+        if (secondaryTargetIssue) {
+            setServerIdTouched(true);
+            alert(secondaryTargetIssue);
             return;
         }
 
@@ -607,6 +608,12 @@ export default function Order() {
             return;
         }
 
+        if (whatsappIssue) {
+            setWhatsappTouched(true);
+            alert(whatsappIssue);
+            return;
+        }
+
         if (showTurnstile && !turnstileToken) {
             alert('Selesaikan verifikasi keamanan terlebih dahulu');
             return;
@@ -615,12 +622,6 @@ export default function Order() {
         setSubmitting(true);
         try {
             if (selectedPayment._id !== 'saldo') {
-                if (!normalizedWhatsapp) {
-                    alert('Mohon masukkan nomor WhatsApp');
-                    setSubmitting(false);
-                    return;
-                }
-
                 const payload: Record<string, unknown> = {
                     productCode: selectedProduct.code,
                     target: normalizedTarget,
@@ -839,18 +840,27 @@ export default function Order() {
                     <div className="p-4 space-y-4">
                         {/* User ID Input */}
                         <div>
-                            <label className={labelClass}>{targetLabel}</label>
+                            <label htmlFor="checkout-target" className={labelClass}>{targetLabel}</label>
                             <div className="relative">
                                 <User className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 ui-text-muted" />
                                 <input
                                     type={operator?.userIdType === 'email' ? 'email' : operator?.userIdType === 'text' ? 'text' : 'tel'}
                                     inputMode={operator?.userIdType === 'number' ? 'numeric' : operator?.userIdType === 'email' ? 'email' : 'text'}
+                                    id="checkout-target"
+                                    required
                                     value={target}
+                                    maxLength={DESTINATION_MAX_LENGTH + 1}
+                                    aria-invalid={destinationTouched && Boolean(destinationIssue)}
+                                    aria-describedby="checkout-target-help"
+                                    onBlur={() => setDestinationTouched(true)}
                                     onChange={(e) => handleTargetChange(e.target.value)}
                                     placeholder={`Masukkan ${targetLabel}`}
                                     className={`${inputClass} pl-10`}
                                 />
                             </div>
+                            <p id="checkout-target-help" className="mt-2 text-xs ui-text-muted" role={destinationTouched && destinationIssue ? 'alert' : undefined}>
+                                {destinationTouched && destinationIssue ? destinationIssue : 'Masukkan ID atau nomor tujuan dengan benar.'}
+                            </p>
                         </div>
 
                         {/* Server ID Input (for games that need it) */}
@@ -860,6 +870,9 @@ export default function Order() {
                                 {operator?.serverIdDropdown && operator?.serverOptions && operator.serverOptions.length > 0 ? (
                                     <select
                                         value={serverId}
+                                        aria-invalid={serverIdTouched && Boolean(secondaryTargetIssue)}
+                                        aria-describedby="checkout-secondary-target-help"
+                                        onBlur={() => setServerIdTouched(true)}
                                         onChange={(e) => handleServerIdChange(e.target.value)}
                                         className={inputClass}
                                     >
@@ -871,13 +884,19 @@ export default function Order() {
                                 ) : (
                                     <input
                                         type={operator?.serverIdType === 'email' ? 'email' : operator?.serverIdType === 'text' ? 'text' : 'tel'}
-                                        inputMode={operator?.serverIdType === 'number' ? 'numeric' : operator?.serverIdType === 'email' ? 'email' : 'text'}
+                                        inputMode={operator?.serverIdType === 'number' || selectedValidation?.game === 'mobilelegends' ? 'numeric' : operator?.serverIdType === 'email' ? 'email' : 'text'}
                                         value={serverId}
+                                        aria-invalid={serverIdTouched && Boolean(secondaryTargetIssue)}
+                                        aria-describedby="checkout-secondary-target-help"
+                                        onBlur={() => setServerIdTouched(true)}
                                         onChange={(e) => handleServerIdChange(e.target.value)}
                                         placeholder={`Masukkan ${secondaryTargetLabel}`}
                                         className={inputClass}
                                     />
                                 )}
+                                <p id="checkout-secondary-target-help" className="mt-2 text-xs ui-text-muted" role={serverIdTouched && secondaryTargetIssue ? 'alert' : undefined}>
+                                    {serverIdTouched && secondaryTargetIssue ? secondaryTargetIssue : `Masukkan ${secondaryTargetLabel}.`}
+                                </p>
                             </div>
                         )}
 
@@ -918,12 +937,12 @@ export default function Order() {
                                             )}
                                             <div className="flex-1">
                                                 <p className={`font-semibold ${validationResult.success ? 'text-emerald-400' : 'text-amber-500'}`}>
-                                                    {validationResult.success 
-                                                        ? (operator?.validationType === 'operator' ? 'Operator Terdeteksi' : 'Akun Ditemukan') 
+                                                    {validationResult.success
+                                                        ? (validationKind === 'operator' ? 'Operator Terdeteksi' : 'Akun Ditemukan')
                                                         : 'Validasi Gagal'}
                                                 </p>
                                                 {validationResult.success && validationResult.data ? (
-                                                    operator?.validationType === 'operator' ? (
+                                                    validationKind === 'operator' ? (
                                                         <div className="mt-1 space-y-1 ui-text">
                                                             <p>Operator: <span className="font-bold">{validationResult.data.operator}</span></p>
                                                             <p className="text-sm ui-text-muted">Prefix: {validationResult.data.prefix}</p>
@@ -1286,7 +1305,7 @@ export default function Order() {
                         <span className="font-semibold ui-text">Voucher Diskon</span>
                     </div>
                     <div className="p-4">
-                        <div className="flex gap-2">
+                        <div className="flex min-w-0 gap-2">
                             <input
                                 type="text"
                                 value={voucher}
@@ -1296,13 +1315,13 @@ export default function Order() {
                                     setVoucherError('');
                                 }}
                                 placeholder="Kode diskon (opsional)"
-                                className="flex-1 rounded-[20px] border ui-border ui-panel px-4 py-3 ui-text placeholder-[var(--ui-text-muted)] outline-none"
+                                className="min-w-0 flex-1 rounded-[20px] border ui-border ui-panel px-4 py-3 ui-text placeholder-[var(--ui-text-muted)] outline-none"
                             />
                             <button
                                 type="button"
                                 onClick={applyVoucherPreview}
                                 disabled={voucherChecking || !voucher.trim() || !selectedProduct}
-                                className="rounded-[20px] border ui-border ui-accent-solid px-4 py-3 font-medium disabled:opacity-50"
+                                className="shrink-0 rounded-[20px] border ui-border ui-accent-solid px-4 py-3 font-medium disabled:opacity-50"
                             >
                                 {voucherChecking ? 'Cek…' : 'Pakai'}
                             </button>
@@ -1328,12 +1347,20 @@ export default function Order() {
                         <span className="font-semibold ui-text">Kontak</span>
                     </div>
                     <div className="p-4">
-                        <label className={labelClass}>
-                            Nomor Whatsapp
+                        <label htmlFor="checkout-whatsapp" className={labelClass}>
+                            Nomor WhatsApp
                         </label>
                         <input
-                            type="text"
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="tel"
+                            id="checkout-whatsapp"
+                            required={selectedPayment?._id !== 'saldo'}
                             value={whatsapp}
+                            maxLength={WHATSAPP_MAX_LENGTH + 1}
+                            aria-invalid={whatsappTouched && Boolean(whatsappIssue)}
+                            aria-describedby="checkout-whatsapp-help"
+                            onBlur={() => setWhatsappTouched(true)}
                             onChange={(e) => {
                                 clearGuestCheckoutSubmission();
                                 setWhatsapp(e.target.value);
@@ -1341,8 +1368,8 @@ export default function Order() {
                             placeholder="08xxxxxxxxxx"
                             className={inputClass}
                         />
-                        <p className="mt-2 text-xs ui-text-muted">
-                            Format: 08XXXXXXX
+                        <p id="checkout-whatsapp-help" className="mt-2 text-xs ui-text-muted" role={whatsappTouched && whatsappIssue ? 'alert' : undefined}>
+                            {selectedPayment?._id === 'saldo' ? 'Tidak wajib untuk pembayaran saldo.' : whatsappTouched && whatsappIssue ? whatsappIssue : 'Masukkan nomor HP Indonesia 10–15 digit; boleh memakai +62, spasi, tanda kurung, atau tanda hubung.'}
                         </p>
                     </div>
                 </div>
@@ -1424,7 +1451,7 @@ export default function Order() {
                     )}
                     <button
                         onClick={handleSubmit}
-                        disabled={!selectedProduct || !target.trim() || (requiresSecondaryTarget && !serverId.trim()) || submitting || (showTurnstile && !turnstileToken)}
+                        disabled={!selectedProduct?.status || !selectedPayment || Boolean(destinationIssue || secondaryTargetIssue || whatsappIssue) || submitting || (showTurnstile && !turnstileToken)}
                         className="flex w-full items-center justify-center gap-2 rounded-[22px] ui-accent-solid py-4 font-semibold shadow-lg shadow-orange-500/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                         {submitting ? (
