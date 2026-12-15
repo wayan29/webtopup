@@ -73,11 +73,7 @@ pub fn render_operators(page: &OperatorsPage) -> String {
         } else {
             &operator.icon
         });
-        let suffix = page
-            .selected_category
-            .as_deref()
-            .map(|v| format!("?category={}", query_encode(v)))
-            .unwrap_or_default();
+        let suffix = format!("?category={}", query_encode(&operator.category_slug));
         let _=write!(html,"<article class=\"product\"><span class=\"product-icon\" aria-hidden=\"true\">{icon}</span><div class=\"product-info\"><p class=\"product-category\">{category}</p><h2><a href=\"/operators/{slug}{suffix}\">{name}</a></h2></div></article>");
     }
     html.push_str("</section></main><footer>Operator publik untuk preview; validasi dan pembelian tidak tersedia.</footer></body></html>");
@@ -448,7 +444,9 @@ pub fn render_product_types(page: &ProductTypesPage) -> String {
         let category = escape_html(&kind.category_name);
         let operator = escape_html(&kind.operator_name);
         let slug = query_encode(&kind.slug);
-        let _=write!(html,"<article class=\"product\"><span class=\"product-icon\" aria-hidden=\"true\">{icon}</span><div class=\"product-info\"><p class=\"product-category\">{category} · {operator}</p><h2>{name}</h2><a class=\"category\" href=\"/products/types/{slug}\">Detail info</a></div><span class=\"readonly\">Preview</span></article>");
+        let category_slug = query_encode(&kind.category_slug);
+        let operator_slug = query_encode(&kind.operator_slug);
+        let _=write!(html,"<article class=\"product\"><span class=\"product-icon\" aria-hidden=\"true\">{icon}</span><div class=\"product-info\"><p class=\"product-category\">{category} · {operator}</p><h2>{name}</h2><a class=\"category\" href=\"/products/types/{slug}?category={category_slug}&amp;operator={operator_slug}\">Detail info</a></div><span class=\"readonly\">Preview</span></article>");
     }
     html.push_str("</section></main><footer>Informasi katalog saja. Pembelian tidak tersedia.</footer></body></html>");
     html
@@ -605,8 +603,26 @@ mod product_type_index_tests {
 
     #[test]
     fn renders_visible_type_links_and_honest_empty_state_without_actions() {
-        let html = render_product_types(&page());
-        assert!(html.contains("href=\"/products/types/voucher\""));
+        let mut data = page();
+        data.types[0].slug = "shared-type".into();
+        data.types[0].category_slug = "game-a".into();
+        data.types[0].operator_slug = "operator-a".into();
+        data.types.push(CatalogProductType {
+            name: "Second voucher".into(),
+            slug: "shared-type".into(),
+            icon: "🎟".into(),
+            category_name: "Game B".into(),
+            category_slug: "game-b".into(),
+            operator_name: "Operator B".into(),
+            operator_slug: "operator-b".into(),
+        });
+        let html = render_product_types(&data);
+        assert!(html.contains(
+            "href=\"/products/types/shared-type?category=game-a&amp;operator=operator-a\""
+        ));
+        assert!(html.contains(
+            "href=\"/products/types/shared-type?category=game-b&amp;operator=operator-b\""
+        ));
         assert!(html.contains("Voucher"));
         assert!(html.contains("Preview baca-saja"));
         assert!(!html.contains("<script"));
@@ -1337,7 +1353,8 @@ pub fn render_homepage(page: &HomePage) -> String {
         });
         let category = escape_html(&operator.category_name);
         let operator_slug = query_encode(&operator.slug);
-        let _ = write!(html, "<article class=\"operator\"><span class=\"operator-icon\" aria-hidden=\"true\">{icon}</span><span><strong><a href=\"/operators/{operator_slug}\">{name}</a></strong><small>{category}</small></span></article>");
+        let category_slug = query_encode(&operator.category_slug);
+        let _ = write!(html, "<article class=\"operator\"><span class=\"operator-icon\" aria-hidden=\"true\">{icon}</span><span><strong><a href=\"/operators/{operator_slug}?category={category_slug}\">{name}</a></strong><small>{category}</small></span></article>");
     }
     if visible_count == 0 {
         let empty_message = if page.operators.is_empty() {
@@ -1458,7 +1475,7 @@ mod tests {
             category_slug: "game".into(),
         });
         let html = render_homepage(&page);
-        assert!(html.contains("href=\"/operators/operator-a\""));
+        assert!(html.contains("href=\"/operators/operator-a?category=game\""));
     }
 
     #[test]
@@ -1890,6 +1907,13 @@ mod operator_directory_tests {
         assert!(!html.contains("<script"), "script element rendered");
     }
 
+    #[test]
+    fn operator_detail_links_always_include_the_parent_category() {
+        let mut data = page();
+        data.selected_category = None;
+        let html = render_operators(&data);
+        assert!(html.contains("href=\"/operators/operator-a?category=game\""));
+    }
     #[test]
     fn renders_empty_operator_state() {
         let mut data = page();

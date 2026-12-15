@@ -324,6 +324,17 @@ async fn operator_detail(
     Path(slug): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    let Some(category_slug) = query.get("category").map(String::as_str) else {
+        return operator_not_found();
+    };
+    if category_slug.is_empty()
+        || category_slug.len() > 120
+        || category_slug
+            .bytes()
+            .any(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    {
+        return operator_not_found();
+    }
     if slug.is_empty()
         || slug.len() > 120
         || slug
@@ -332,7 +343,7 @@ async fn operator_detail(
     {
         return operator_not_found();
     }
-    match load_operator_detail(&state.pool, &slug).await {
+    match load_operator_detail(&state.pool, &slug, category_slug).await {
         Ok(Some(mut page)) => {
             if query.get("category").map(String::as_str) != page.return_category.as_deref() {
                 page.return_category = None;
@@ -350,12 +361,13 @@ async fn operator_detail(
 async fn load_operator_detail(
     pool: &PgPool,
     slug: &str,
+    category_slug: &str,
 ) -> Result<Option<OperatorDetailPage>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let row=sqlx::query("SELECT o.name,o.icon,c.name AS category_name,c.slug AS category_slug FROM catalog_operators o JOIN catalog_categories c ON c.id=o.category_id WHERE o.slug=$1 AND o.status AND o.category_visible LIMIT 1").bind(slug).fetch_optional(&mut *tx).await?;
+    let row=sqlx::query("SELECT o.name,o.icon,c.name AS category_name,c.slug AS category_slug FROM catalog_operators o JOIN catalog_categories c ON c.id=o.category_id WHERE o.slug=$1 AND c.slug=$2 AND o.status AND o.category_visible LIMIT 1").bind(slug).bind(category_slug).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         tx.commit().await?;
         return Ok(None);
@@ -642,14 +654,23 @@ async fn transaction_lookup() -> Response {
 async fn product_type_detail(
     State(state): State<PreviewState>,
     Path(identifier): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let identifier = identifier.trim();
+    let category_slug = query.get("category").map(String::as_str);
+    let operator_slug = query.get("operator").map(String::as_str);
+    let slug_context_valid = category_slug.is_some_and(valid_preview_slug)
+        && operator_slug.is_some_and(valid_preview_slug);
     if identifier.is_empty()
         || identifier.len() > 80
         || identifier
             .bytes()
             .any(|b| !(b.is_ascii_alphanumeric() || b"-_".contains(&b)))
     {
+        return not_found_type();
+    }
+    let is_uuid = uuid::Uuid::parse_str(identifier).ok();
+    if !valid_product_type_identifier(identifier, category_slug, operator_slug) {
         return not_found_type();
     }
     let mut tx = match state.pool.begin().await {
@@ -663,8 +684,21 @@ async fn product_type_detail(
     {
         return unavailable();
     }
-    let row=sqlx::query("SELECT t.id::text AS id,t.name,t.icon,t.open_time,t.close_time,t.open_24_hours,t.estimated_delivery,t.process_type,t.description,c.name AS category_name,o.name AS operator_name FROM catalog_product_types t JOIN catalog_categories c ON c.id=t.category_id JOIN catalog_operators o ON o.id=t.operator_id WHERE t.status AND t.parents_visible AND (t.id::text=$1 OR t.slug=$1) ORDER BY t.id LIMIT 1")
-        .bind(identifier).fetch_optional(&mut *tx).await;
+    let row = if slug_context_valid {
+        sqlx::query("SELECT t.id::text AS id,t.name,t.icon,t.open_time,t.close_time,t.open_24_hours,t.estimated_delivery,t.process_type,t.description,c.name AS category_name,o.name AS operator_name FROM catalog_product_types t JOIN catalog_categories c ON c.id=t.category_id JOIN catalog_operators o ON o.id=t.operator_id WHERE t.status AND t.parents_visible AND c.slug=$1 AND o.slug=$2 AND t.slug=$3 LIMIT 1")
+            .bind(category_slug.unwrap())
+            .bind(operator_slug.unwrap())
+            .bind(identifier)
+            .fetch_optional(&mut *tx)
+            .await
+    } else if let Some(id) = is_uuid {
+        sqlx::query("SELECT t.id::text AS id,t.name,t.icon,t.open_time,t.close_time,t.open_24_hours,t.estimated_delivery,t.process_type,t.description,c.name AS category_name,o.name AS operator_name FROM catalog_product_types t JOIN catalog_categories c ON c.id=t.category_id JOIN catalog_operators o ON o.id=t.operator_id WHERE t.status AND t.parents_visible AND t.id=$1 LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+    } else {
+        return not_found_type();
+    };
     let row = match row {
         Ok(Some(row)) => row,
         Ok(None) => return not_found_type(),
@@ -695,6 +729,59 @@ async fn product_type_detail(
         return unavailable();
     }
     html_response(render_product_type_detail(&detail))
+}
+fn valid_product_type_identifier(
+    identifier: &str,
+    category_slug: Option<&str>,
+    operator_slug: Option<&str>,
+) -> bool {
+    uuid::Uuid::parse_str(identifier).is_ok()
+        || (category_slug.is_some_and(valid_preview_slug)
+            && operator_slug.is_some_and(valid_preview_slug))
+}
+
+fn valid_preview_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 120
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[cfg(test)]
+mod product_type_slug_context_tests {
+    use super::*;
+
+    #[test]
+    fn slug_lookup_requires_both_parent_slugs_but_uuid_lookup_does_not() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(valid_product_type_identifier(&id, None, None));
+        assert!(valid_product_type_identifier(
+            "type-a",
+            Some("game-a"),
+            Some("operator-a")
+        ));
+        assert!(!valid_product_type_identifier(
+            "type-a",
+            None,
+            Some("operator-a")
+        ));
+        assert!(!valid_product_type_identifier(
+            "type-a",
+            Some("game-a"),
+            None
+        ));
+        assert!(!valid_product_type_identifier(
+            "type-a",
+            Some("Game A"),
+            Some("operator-a")
+        ));
+        assert!(!valid_product_type_identifier(
+            "type-a",
+            Some("game-a"),
+            Some("operator a")
+        ));
+    }
 }
 fn not_found_type() -> Response {
     let html = "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jenis produk tidak ditemukan</title></head><body><main><h1>Jenis produk tidak ditemukan</h1><p>Jenis produk tidak tersedia di katalog uji.</p><a href=\"/products\">Kembali ke katalog</a></main></body></html>";
@@ -1336,19 +1423,30 @@ mod preview_security_tests {
 
     async fn type_detail_contract(pool: &PgPool) -> anyhow::Result<()> {
         let category = uuid::Uuid::new_v4();
+        let category_b = uuid::Uuid::new_v4();
+        let category_slug = format!("detail-{}", category.simple());
+        let category_b_slug = format!("detail-b-{}", category_b.simple());
         let operator = uuid::Uuid::new_v4();
+        let operator_b = uuid::Uuid::new_v4();
         let kind = uuid::Uuid::new_v4();
+        let kind_b = uuid::Uuid::new_v4();
         let hidden = uuid::Uuid::new_v4();
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION READ WRITE")
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT INTO categories(id,slug,name,category_id,icon,sort_order,status,is_active) VALUES($1,$2,$3,900001,'🎮',0,true,true)")
-            .bind(category).bind(format!("detail-{}",category.simple())).bind("Detail Game").execute(&mut *tx).await?;
+            .bind(category).bind(&category_slug).bind("Detail Game").execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO categories(id,slug,name,category_id,icon,sort_order,status,is_active) VALUES($1,$2,'Second Detail Game',900005,'🎮',1,true,true)")
+            .bind(category_b).bind(&category_b_slug).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO operators(id,category_id,slug,name,operator_id,icon,status) VALUES($1,$2,$3,'Detail Operator',900002,'🎮',true)")
-            .bind(operator).bind(category).bind(format!("operator-{}",operator.simple())).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO product_types(id,type_id,category_id,operator_id,name,slug,icon,open_time,close_time,open_24_hours,estimated_delivery,process_type,description,status) VALUES($1,900003,$2,$3,'Fixture Type',$4,'🎟','09:00','17:00',false,'Five minutes','auto','<p>Safe <strong>detail</strong></p><script>alert(1)</script><img src=x onerror=alert(1)>',true)")
-            .bind(kind).bind(category).bind(operator).bind(format!("type-{}",kind.simple())).execute(&mut *tx).await?;
+            .bind(operator).bind(category).bind("same-operator-slug").execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO operators(id,category_id,slug,name,operator_id,icon,status) VALUES($1,$2,$3,'Detail Operator B',900006,'🎮',true)")
+            .bind(operator_b).bind(category_b).bind("same-operator-slug").execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO product_types(id,type_id,category_id,operator_id,name,slug,icon,open_time,close_time,open_24_hours,estimated_delivery,process_type,description,status) VALUES($1,900003,$2,$3,'Fixture Type','shared-type-slug','🎟','09:00','17:00',false,'Five minutes','auto','<p>Safe <strong>detail</strong></p><script>alert(1)</script><img src=x onerror=alert(1)>',true)")
+            .bind(kind).bind(category).bind(operator).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO product_types(id,type_id,category_id,operator_id,name,slug,icon,open_time,close_time,open_24_hours,estimated_delivery,process_type,description,status) VALUES($1,900007,$2,$3,'Fixture Type B','shared-type-slug','🎟','09:00','17:00',false,'Five minutes','auto','<p>Safe second detail</p>',true)")
+            .bind(kind_b).bind(category_b).bind(operator_b).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO product_types(id,type_id,category_id,operator_id,name,slug,status) VALUES($1,900004,$2,$3,'Hidden Type',$4,false)")
             .bind(hidden).bind(category).bind(operator).bind(format!("hidden-{}",hidden.simple())).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO products(code,name,operator_id,category_id,product_type_id,category,brand,payment_type,icon,reward_points,cost_price,price_basic,price_gold,price_platinum,vendor_name,vendor_sku,status,sort_order) VALUES($1,'Fixture Product',$2,$3,$4,'Detail Game','Detail Operator','prabayar','🎟',99001,987654,2000,1700,1200,'SECRET-VENDOR','SECRET-SKU',true,0)")
@@ -1362,12 +1460,12 @@ mod preview_security_tests {
         sqlx::query("INSERT INTO content_flash_products(flash_sale_id,product_id,discount_type,discount_value,stock,sold_count) VALUES($1,(SELECT id FROM products WHERE code=$4),'percentage',25,5,0),($2,(SELECT id FROM products WHERE code=$4),'fixed',500,1,1),($3,(SELECT id FROM products WHERE code=$4),'fixed',100,5,0)").bind(active_sale).bind(sold_out_sale).bind(future_sale).bind(format!("DETAIL-{}",kind.simple())).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO payment_categories(id,name,slug,icon,sort_order,status) VALUES($1,'Visible Fixture Bank','visible-fixture-bank','🏦',1,'active'),($2,'Hidden Fixture Bank','hidden-fixture-bank','🏦',2,'inactive')").bind(uuid::Uuid::new_v4()).bind(uuid::Uuid::new_v4()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO rewards(name,description,points_required,stock,image_url,category,status) VALUES('Visible Fixture Gift','Reward <safe>',250,8,'https://image.invalid/reward.webp','Merch',true),('Hidden Fixture Gift','Hidden reward',50,1,'https://image.invalid/hidden.webp','Hidden',false)").execute(&mut *tx).await?;
-        let visible_slug = format!("type-{}", kind.simple());
+        let visible_slug = "shared-type-slug".to_owned();
         let hidden_slug = format!("hidden-{}", hidden.simple());
         sqlx::query("INSERT INTO site_settings(key,value) VALUES('footerText',to_jsonb('Fixture footer <safe>'::text)),('termsUrl',to_jsonb('/terms-fixture'::text)),('privacyUrl',to_jsonb('https://privacy.example/fixture'::text)) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value").execute(&mut *tx).await?;
         tx.commit().await?;
 
-        let visible = product_type_detail_from_pool(pool, &kind.to_string()).await;
+        let visible = product_type_detail_from_pool(pool, &kind.to_string(), None, None).await;
         anyhow::ensure!(
             visible.status() == StatusCode::OK,
             "visible UUID detail returned {}",
@@ -1413,29 +1511,91 @@ mod preview_security_tests {
                 && !html.contains("Beli sekarang"),
             "detail response exposed unsafe or non-public fields"
         );
+        let scoped_a = product_type_detail_from_pool(
+            pool,
+            &visible_slug,
+            Some(&category_slug),
+            Some("same-operator-slug"),
+        )
+        .await;
         anyhow::ensure!(
-            product_type_detail_from_pool(pool, &visible_slug)
-                .await
-                .status()
-                == StatusCode::OK,
-            "visible slug detail was not found"
+            scoped_a.status() == StatusCode::OK,
+            "first scoped slug was not found"
+        );
+        let scoped_a_bytes = axum::body::to_bytes(scoped_a.into_body(), 65536).await?;
+        anyhow::ensure!(
+            String::from_utf8(scoped_a_bytes.to_vec())?.contains("Fixture Type"),
+            "first scoped slug resolved to wrong detail"
+        );
+        let scoped_b = product_type_detail_from_pool(
+            pool,
+            &visible_slug,
+            Some(&category_b_slug),
+            Some("same-operator-slug"),
+        )
+        .await;
+        anyhow::ensure!(
+            scoped_b.status() == StatusCode::OK,
+            "second scoped slug was not found"
+        );
+        let scoped_b_bytes = axum::body::to_bytes(scoped_b.into_body(), 65536).await?;
+        anyhow::ensure!(
+            String::from_utf8(scoped_b_bytes.to_vec())?.contains("Fixture Type B"),
+            "second scoped slug resolved to wrong detail"
         );
         anyhow::ensure!(
-            product_type_detail_from_pool(pool, &hidden_slug)
+            product_type_detail_from_pool(pool, &visible_slug, None, None)
                 .await
                 .status()
+                == StatusCode::NOT_FOUND,
+            "ambiguous slug resolved without parent context"
+        );
+        anyhow::ensure!(
+            product_type_detail_from_pool(
+                pool,
+                &visible_slug,
+                Some(&category_slug),
+                Some("other-operator")
+            )
+            .await
+            .status()
+                == StatusCode::NOT_FOUND,
+            "wrong operator context resolved a product type"
+        );
+        anyhow::ensure!(
+            product_type_detail_from_pool(
+                pool,
+                &hidden_slug,
+                Some(&category_slug),
+                Some("same-operator-slug")
+            )
+            .await
+            .status()
                 == StatusCode::NOT_FOUND,
             "hidden type was not concealed"
         );
         anyhow::ensure!(
-            product_type_detail_from_pool(pool, "missing-type")
-                .await
-                .status()
+            product_type_detail_from_pool(
+                pool,
+                "missing-type",
+                Some(&category_slug),
+                Some("same-operator-slug")
+            )
+            .await
+            .status()
                 == StatusCode::NOT_FOUND,
             "missing type was not concealed"
         );
         anyhow::ensure!(
-            product_type_detail_from_pool(pool, "%2F").await.status() == StatusCode::NOT_FOUND,
+            product_type_detail_from_pool(
+                pool,
+                "%2F",
+                Some(&category_slug),
+                Some("same-operator-slug")
+            )
+            .await
+            .status()
+                == StatusCode::NOT_FOUND,
             "invalid identifier was not concealed"
         );
         let all = load_product_types(pool, &HashMap::new()).await?;
@@ -1581,7 +1741,8 @@ mod preview_security_tests {
             .find(|item| item.name == "Detail Operator")
             .map(|item| item.slug.clone())
             .ok_or_else(|| anyhow::anyhow!("visible fixture operator missing"))?;
-        let operator_response = operator_detail_from_pool(pool, &operator_slug).await;
+        let operator_response =
+            operator_detail_from_pool(pool, &operator_slug, Some(&category_slug)).await;
         anyhow::ensure!(
             operator_response.status() == StatusCode::OK,
             "visible operator detail not found"
@@ -1597,11 +1758,49 @@ mod preview_security_tests {
             "operator detail exposed validation configuration"
         );
         anyhow::ensure!(
-            operator_detail_from_pool(pool, "missing-operator")
+            operator_detail_from_pool(pool, "missing-operator", Some(&category_slug))
                 .await
                 .status()
                 == StatusCode::NOT_FOUND,
             "missing operator slug was not concealed"
+        );
+        anyhow::ensure!(
+            operator_detail_from_pool(pool, "same-operator-slug", None)
+                .await
+                .status()
+                == StatusCode::NOT_FOUND,
+            "operator slug resolved without category context"
+        );
+        let operator_a =
+            operator_detail_from_pool(pool, "same-operator-slug", Some(&category_slug)).await;
+        let operator_b =
+            operator_detail_from_pool(pool, "same-operator-slug", Some(&category_b_slug)).await;
+        anyhow::ensure!(
+            operator_a.status() == StatusCode::OK,
+            "first scoped operator not found"
+        );
+        anyhow::ensure!(
+            operator_b.status() == StatusCode::OK,
+            "second scoped operator not found"
+        );
+        let operator_a_html = String::from_utf8(
+            axum::body::to_bytes(operator_a.into_body(), 65536)
+                .await?
+                .to_vec(),
+        )?;
+        let operator_b_html = String::from_utf8(
+            axum::body::to_bytes(operator_b.into_body(), 65536)
+                .await?
+                .to_vec(),
+        )?;
+        anyhow::ensure!(
+            operator_a_html.contains("Detail Operator")
+                && !operator_a_html.contains("Detail Operator B"),
+            "first category resolved the wrong operator"
+        );
+        anyhow::ensure!(
+            operator_b_html.contains("Detail Operator B"),
+            "second category resolved the wrong operator"
         );
         let flash_html = render_flash_sales(&flash);
         anyhow::ensure!(
@@ -1685,21 +1884,42 @@ mod preview_security_tests {
     async fn reward_detail_from_pool(pool: &PgPool, id: &str) -> Response {
         reward_detail(State(preview_state(pool, 19010)), Path(id.to_owned())).await
     }
-    async fn operator_detail_from_pool(pool: &PgPool, slug: &str) -> Response {
+    async fn operator_detail_from_pool(
+        pool: &PgPool,
+        slug: &str,
+        category: Option<&str>,
+    ) -> Response {
         operator_detail(
             State(preview_state(pool, 19010)),
             Path(slug.to_owned()),
-            Query(HashMap::new()),
+            Query(
+                category
+                    .map(|category| HashMap::from([("category".to_owned(), category.to_owned())]))
+                    .unwrap_or_default(),
+            ),
         )
         .await
     }
     async fn operators_from_pool(pool: &PgPool, query: &HashMap<String, String>) -> Response {
         operators(State(preview_state(pool, 19010)), Query(query.clone())).await
     }
-    async fn product_type_detail_from_pool(pool: &PgPool, identifier: &str) -> Response {
+    async fn product_type_detail_from_pool(
+        pool: &PgPool,
+        identifier: &str,
+        category: Option<&str>,
+        operator: Option<&str>,
+    ) -> Response {
+        let query = match (category, operator) {
+            (Some(category), Some(operator)) => HashMap::from([
+                ("category".to_owned(), category.to_owned()),
+                ("operator".to_owned(), operator.to_owned()),
+            ]),
+            _ => HashMap::new(),
+        };
         product_type_detail(
             State(preview_state(pool, 19010)),
             Path(identifier.to_owned()),
+            Query(query),
         )
         .await
     }
