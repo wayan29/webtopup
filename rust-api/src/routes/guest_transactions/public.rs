@@ -104,7 +104,7 @@ pub async fn create_public(
     if !guest_checkout_enabled(&state.pg_pool).await {
         return status_message(StatusCode::FORBIDDEN, "Guest checkout sedang dinonaktifkan");
     }
-    let normalized = match NormalizedGuestCreate::from_payload(&payload) {
+    let mut normalized = match NormalizedGuestCreate::from_payload(&payload) {
         Ok(value) => value,
         Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
     };
@@ -192,14 +192,16 @@ pub async fn create_public(
         user_id_type: &product.operator_user_id_type,
         has_server_id: product.operator_has_server_id,
     };
-    if let Err(message) = validate_checkout_target(
+    // Keep the original request fingerprint for replays, but persist the provider format.
+    normalized.target = match validate_checkout_target(
         &normalized.target,
         &product.validation,
         Some(&operator_rules),
         &normalized.server_id,
     ) {
-        return status_message(StatusCode::BAD_REQUEST, message);
-    }
+        Ok(target) => target,
+        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+    };
     let tokovoucher = product
         .vendor_name
         .trim()

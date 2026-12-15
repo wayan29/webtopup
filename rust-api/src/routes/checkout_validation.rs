@@ -25,7 +25,7 @@ pub(crate) fn validate_checkout_target(
     validation: &Value,
     operator: Option<&OperatorInputRules>,
     secondary_target: &str,
-) -> Result<(), &'static str> {
+) -> Result<String, &'static str> {
     let target = value.trim();
     if target.is_empty() {
         return Err(TARGET_EMPTY);
@@ -52,13 +52,11 @@ pub(crate) fn validate_checkout_target(
             .unwrap_or("none"),
     };
 
-    if validation_type == "operator" {
-        normalize_checkout_whatsapp(target).map_err(|_| PHONE_TARGET_INVALID)?;
-    } else if matches!(validation_type, "freefire" | "mobilelegends") {
+    if matches!(validation_type, "freefire" | "mobilelegends") {
         if !ascii_digits_in_range(target, 5, 20) {
             return Err(GAME_ID_INVALID);
         }
-    } else if let Some(rules) = operator {
+    } else if let Some(rules) = operator.filter(|_| validation_type != "operator") {
         match rules.user_id_type {
             "number" if !target.bytes().all(|b| b.is_ascii_digit()) => {
                 return Err(NUMERIC_ID_INVALID)
@@ -90,7 +88,11 @@ pub(crate) fn validate_checkout_target(
             return Err(ZONE_INVALID);
         }
     }
-    Ok(())
+    if validation_type == "operator" {
+        normalize_checkout_whatsapp(target).map_err(|_| PHONE_TARGET_INVALID)
+    } else {
+        Ok(target.to_owned())
+    }
 }
 
 pub(crate) fn normalize_checkout_whatsapp(value: &str) -> Result<String, &'static str> {
@@ -150,13 +152,25 @@ mod tests {
             validate_checkout_target("1", &json!({}), Some(&rules), ""),
             Err("Nomor tujuan harus berupa nomor HP Indonesia yang valid (10–15 digit).")
         );
+        for input in [
+            "081234567890",
+            "+62 (812) 3456-7890",
+            "6281234567890",
+            "81234567890",
+        ] {
+            assert_eq!(
+                validate_checkout_target(input, &json!({}), Some(&rules), ""),
+                Ok("081234567890".into())
+            );
+        }
         assert_eq!(
-            validate_checkout_target("081234567890", &json!({}), Some(&rules), ""),
-            Ok(())
-        );
-        assert_eq!(
-            validate_checkout_target("+62 (812) 3456-7890", &json!({}), Some(&rules), ""),
-            Ok(())
+            validate_checkout_target(
+                "+62 812-3456-7890",
+                &json!({"enabled": true, "type": "operator"}),
+                None,
+                ""
+            ),
+            Ok("081234567890".into())
         );
     }
 
@@ -172,8 +186,8 @@ mod tests {
             Err("ID akun harus terdiri dari 5–20 digit.")
         );
         assert_eq!(
-            validate_checkout_target("12345", &validation, None, ""),
-            Ok(())
+            validate_checkout_target("81234567890", &validation, None, ""),
+            Ok("81234567890".into())
         );
         assert_eq!(
             validate_checkout_target(&"1".repeat(21), &validation, None, ""),
@@ -186,11 +200,11 @@ mod tests {
         let numeric = operator("none", "number");
         assert_eq!(
             validate_checkout_target("1", &json!({}), Some(&numeric), ""),
-            Ok(())
+            Ok("1".into())
         );
         assert_eq!(
-            validate_checkout_target("12345", &json!({}), Some(&numeric), ""),
-            Ok(())
+            validate_checkout_target(" 00812345 ", &json!({}), Some(&numeric), ""),
+            Ok("00812345".into())
         );
         let email = operator("none", "email");
         assert_eq!(
@@ -199,12 +213,12 @@ mod tests {
         );
         assert_eq!(
             validate_checkout_target("user@example.com", &json!({}), Some(&email), ""),
-            Ok(())
+            Ok("user@example.com".into())
         );
         let text = operator("none", "text");
         assert_eq!(
             validate_checkout_target("Kode-A7", &json!({}), Some(&text), ""),
-            Ok(())
+            Ok("Kode-A7".into())
         );
     }
 

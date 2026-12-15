@@ -260,14 +260,15 @@ pub async fn create_transaction(
         user_id_type: product.get("operator_user_id_type"),
         has_server_id: product.get("operator_has_server_id"),
     };
-    if let Err(message) = crate::routes::checkout_validation::validate_checkout_target(
+    let target = match crate::routes::checkout_validation::validate_checkout_target(
         &target,
         &product.get("validation"),
         Some(&operator_rules),
         &server_id,
     ) {
-        return status_message(StatusCode::BAD_REQUEST, message);
-    }
+        Ok(target) => target,
+        Err(message) => return status_message(StatusCode::BAD_REQUEST, message),
+    };
     let product_id = product.get::<uuid::Uuid, _>("id");
     let code = product.get::<String, _>("code");
     let product_name = product.get::<String, _>("name");
