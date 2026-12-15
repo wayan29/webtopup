@@ -90,6 +90,7 @@ const checks = [
   { name: 'flash sales active', path: '/api/v2/flash-sales/active', shape: 'array' },
   { name: 'flash sales admin', path: '/api/v2/flash-sales/admin/all', shape: 'array' },
   { name: 'leaderboard public', path: '/api/v2/leaderboard', shape: 'object' },
+  { name: 'auth session presence', path: '/api/v2/auth/session-presence', shape: 'object' },
   { name: 'rewards public', path: '/api/v2/rewards', shape: 'array' },
   { name: 'rewards admin', path: '/api/v2/rewards/admin/all', shape: 'array' },
   { name: 'points settings', path: '/api/v2/points/settings', shape: 'object' },
@@ -142,6 +143,12 @@ const negativeChecks = [
     expectedStatus: 403,
   },
   {
+    name: 'direct rust session presence proxy guard',
+    baseUrl: rustBaseUrl,
+    path: '/v2/auth/session-presence',
+    expectedStatus: 403,
+  },
+  {
     name: 'direct rust audit export proxy rejection',
     baseUrl: rustBaseUrl,
     path: '/v2/audit-logs/export',
@@ -154,10 +161,10 @@ const negativeChecks = [
     expectedStatus: 403,
   },
   {
-    name: 'direct rust ops snapshot proxy rejection',
+    name: 'direct rust ops snapshot unauthenticated boundary',
     baseUrl: rustBaseUrl,
     path: '/v2/dashboard/ops-snapshot',
-    expectedStatus: 403,
+    expectedStatus: 401,
   },
   {
     name: 'direct rust notification summary proxy rejection',
@@ -243,7 +250,6 @@ const negativeChecks = [
     expectedStatus: 400,
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
-    signWebhook: true,
   },
   {
     name: 'direct rust digiflazz balance proxy rejection',

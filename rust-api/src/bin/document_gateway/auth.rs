@@ -159,6 +159,18 @@ pub(super) fn router(config: Config) -> Router {
             }),
         );
     }
+    for path in [
+        "/validate/freefire",
+        "/validate/mobilelegends",
+        "/validate/operator",
+    ] {
+        router = router.route(
+            path,
+            post(move |State(config): State<Config>, request: Request| {
+                validate(config, request, path)
+            }),
+        );
+    }
     router = account::routes(router);
     router
         .method_not_allowed_fallback(super::api_not_found)
@@ -295,6 +307,105 @@ fn client_ip(request: &Request, trust: bool) -> IpAddr {
         }
     }
     peer
+}
+
+async fn validate(config: Config, request: Request, path: &'static str) -> Response {
+    let config = &config.0;
+    if !single(request.headers(), "origin")
+        .is_some_and(|origin| config.origins.iter().any(|allowed| allowed == origin))
+    {
+        return message(StatusCode::FORBIDDEN, "Forbidden origin");
+    }
+    if !single(request.headers(), "content-type").is_some_and(is_json) {
+        return message(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        );
+    }
+    let ip = client_ip(&request, config.trust_local_proxy);
+    let (_, body) = request.into_parts();
+    let bytes = match to_bytes(body, MAX_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => return message(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"),
+    };
+    let payload: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return message(StatusCode::BAD_REQUEST, "Bad Request"),
+    };
+    let game = path != "/validate/operator";
+    let prefix = if game {
+        "public-game-validate"
+    } else {
+        "public-validate"
+    };
+    let max = if game { 8 } else { 20 };
+    let mut buckets = vec![(format!("{prefix}:{path}:{ip}"), max)];
+    for (name, field) in [
+        ("whatsapp", "whatsapp"),
+        ("customer", "customerNo"),
+        ("user", "userId"),
+    ] {
+        if let Some(value) = payload
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            buckets.push((format!("{prefix}:{name}:{}", value.to_lowercase()), max));
+        }
+    }
+    if game {
+        for field in ["userId", "zoneId"] {
+            if let Some(value) = payload
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                buckets.push((format!("{prefix}:custom:{}", value.to_lowercase()), max));
+            }
+        }
+    }
+    match config
+        .limiter
+        .check_buckets(buckets, 60_000, if game { 600_000 } else { 300_000 })
+        .await
+    {
+        Ok(Some(seconds)) => {
+            let mut response = message(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Terlalu banyak request. Coba lagi beberapa menit lagi.",
+            );
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from_str(&seconds.to_string()).unwrap(),
+            );
+            return response;
+        }
+        Ok(None) | Err(_) => {}
+    }
+    let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).unwrap();
+    let mut response = match config
+        .upstream
+        .request(Method::POST, &format!("/v2{path}"), &trace)
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(upstream) => {
+            let status = upstream.status();
+            match account::read_json(upstream).await {
+                Some(value) => reply(status, value),
+                None => message(
+                    StatusCode::BAD_GATEWAY,
+                    "Invalid validation upstream response",
+                ),
+            }
+        }
+        Err(_) => message(StatusCode::BAD_GATEWAY, "API v2 upstream unavailable"),
+    };
+    response.headers_mut().insert("x-trace-id", trace);
+    response
 }
 
 fn is_json(content_type: &str) -> bool {
@@ -768,6 +879,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn combined_gateway_keeps_account_guards_on_shared_report_paths() {
+        let upstream =
+            Upstream::new("http://127.0.0.1:1", "fixture-secret-only-for-local-tests").unwrap();
+        let config = Config(Arc::new(Settings {
+            upstream: upstream.clone(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "combined-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(b"fixture-only"),
+        }));
+        let app = crate::router(
+            Default::default(),
+            Default::default(),
+            upstream,
+            Some(config),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in [
+            "vouchers",
+            "dashboard/ops-snapshot",
+            "products/admin/all",
+            "payment-methods/active",
+        ] {
+            let response = client
+                .get(format!("http://{addr}/api/v2/{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        task.abort();
+    }
+    #[tokio::test]
     async fn session_admission_checks_cookie_pair_origin_csrf_and_redis() {
         let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = Upstream::new(
@@ -863,5 +1019,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn public_validation_checks_origin_and_forwards_without_credentials() {
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new()
+            .route(
+                "/v2/validate/freefire",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        headers["x-api-v2-proxy-secret"],
+                        "fixture-secret-only-for-local-tests"
+                    );
+                    assert!(
+                        !headers.contains_key(header::AUTHORIZATION)
+                            && !headers.contains_key(header::COOKIE)
+                            && !headers.contains_key(header::ORIGIN)
+                    );
+                    Json(json!({"success": true, "userId": body["userId"]}))
+                }),
+            )
+            .route(
+                "/v2/validate/operator",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({"success": true, "phone": body["phoneNumber"]}))
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "validation-fixture".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(
+                b"fixture-jwt-secret-only-for-local-tests",
+            ),
+        }));
+        let forbidden = Request::builder()
+            .method(Method::POST)
+            .uri("/validate/freefire")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"userId":"12345"}"#))
+            .unwrap();
+        let forbidden = {
+            let mut request = forbidden;
+            request
+                .extensions_mut()
+                .insert(ConnectInfo("127.0.0.1:9".parse::<SocketAddr>().unwrap()));
+            request
+        };
+        assert_eq!(
+            validate(config.clone(), forbidden, "/validate/freefire")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/validate/operator")
+            .header(header::ORIGIN, "https://example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer secret")
+            .body(axum::body::Body::from(
+                r#"{"phoneNumber":"08123456789","userId":"Player"}"#,
+            ))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo("127.0.0.1:9".parse::<SocketAddr>().unwrap()));
+        let response = validate(config, request, "/validate/operator").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY).await.unwrap(),
+            r#"{"phone":"08123456789","success":true}"#
+        );
+        source_task.abort();
     }
 }

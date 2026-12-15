@@ -25,6 +25,7 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ("/rewards", "/v2/rewards", true),
     ("/settings/public", "/v2/settings/public", true),
     ("/sliders", "/v2/sliders", true),
+    ("/leaderboard", "/v2/leaderboard", true),
 ];
 const DETAIL_ROUTES: &[(&str, &str)] = &[
     ("/categories/{id}", "/v2/categories"),
@@ -94,13 +95,42 @@ impl Upstream {
     }
 }
 
-pub(super) fn router(upstream: Upstream) -> Router {
+pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
     let mut router = Router::new();
+    // Report-only deployments rely on the API's bearer permission checks.
+    // In combined gateways the account router owns the two overlapping GETs.
+    for (path, target) in [
+        ("/reports/dashboard", "/v2/reports/dashboard"),
+        ("/reports/sales", "/v2/reports/sales"),
+        ("/reports/sales/summary", "/v2/reports/sales/summary"),
+        ("/reports/promo", "/v2/reports/promo"),
+        ("/reports/promo/export", "/v2/reports/promo/export"),
+        ("/vouchers/export", "/v2/vouchers/export"),
+        ("/vouchers", "/v2/vouchers"),
+        ("/dashboard/ops-snapshot", "/v2/dashboard/ops-snapshot"),
+    ] {
+        if account_routes && matches!(path, "/vouchers" | "/dashboard/ops-snapshot") {
+            continue;
+        }
+        router = router.route(
+            path,
+            get(move |State(upstream): State<Upstream>, request: Request| {
+                forward(upstream, request, target, None, false, true)
+            }),
+        );
+    }
     for &(path, target, cacheable) in ROUTES {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
-                forward(upstream, request, target, None, cacheable)
+                forward(
+                    upstream,
+                    request,
+                    target,
+                    None,
+                    cacheable,
+                    path == "/leaderboard",
+                )
             }),
         );
     }
@@ -117,14 +147,12 @@ pub(super) fn router(upstream: Upstream) -> Router {
                     {
                         return super::api_not_found().await;
                     }
-                    forward(upstream, request, target, Some(&segment), true).await
+                    forward(upstream, request, target, Some(&segment), true, false).await
                 },
             ),
         );
     }
-    router
-        .method_not_allowed_fallback(super::api_not_found)
-        .with_state(upstream)
+    router.with_state(upstream)
 }
 
 async fn forward(
@@ -133,10 +161,20 @@ async fn forward(
     target: &'static str,
     segment: Option<&str>,
     cacheable: bool,
+    forward_authorization: bool,
 ) -> Response {
     let (request, _) = request.into_parts();
     let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).expect("hex trace ID");
-    let mut response = match fetch(&upstream, &request, target, segment, &trace).await {
+    let mut response = match fetch(
+        &upstream,
+        &request,
+        target,
+        segment,
+        &trace,
+        forward_authorization,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(route = target, %error, "public API upstream failed");
@@ -200,6 +238,7 @@ async fn fetch(
     target: &str,
     segment: Option<&str>,
     trace: &HeaderValue,
+    forward_authorization: bool,
 ) -> anyhow::Result<Response> {
     // The registered route, not client path or forwarding headers, selects the target.
     let mut url = reqwest::Url::parse(&format!("http://{}{target}", upstream.origin))?;
@@ -221,6 +260,11 @@ async fn fetch(
     ] {
         for value in request.headers.get_all(&name) {
             outbound = outbound.header(&name, value);
+        }
+    }
+    if forward_authorization {
+        for value in request.headers.get_all(header::AUTHORIZATION) {
+            outbound = outbound.header(header::AUTHORIZATION, value);
         }
     }
     let mut incoming = outbound.send().await?;

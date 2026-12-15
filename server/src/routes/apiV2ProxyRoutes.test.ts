@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 import {
     CRITICAL_IDEMPOTENT_ROUTE_PATTERNS,
     isCriticalIdempotentMutation,
     normalizeGatewayIdempotencyKey,
     requireCriticalIdempotencyKey,
     credentialResponseRequiresCookies,
-    sessionPresence,
     requireRefreshCookies,
 } from './apiV2ProxyRoutes';
-
+import apiV2ProxyRoutes from './apiV2ProxyRoutes';
 import { REFRESH_COOKIE, RECOVERY_COOKIE } from '../utils/authCookies';
 test('critical idempotency contract recognizes giveaway POST routes only', () => {
     assert.equal(CRITICAL_IDEMPOTENT_ROUTE_PATTERNS.has('/vouchers/giveaways'), true);
@@ -104,37 +105,389 @@ test('canonical Rust 2FA challenge reaches login without cookies; mixed envelope
     assert.equal(credentialResponseRequiresCookies({ requiresTwoFactor: true }), true);
 });
 
+test('session presence forwards sanitized cookie markers to Rust and rejects spoofed headers', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    process.env.API_V2_PROXY_SECRET = 'session-presence-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        forwarded.push({ url: String(input), headers });
+        return new Response(JSON.stringify({
+            hasSession: headers.get('x-webtopup-refresh-cookie-present') === '1'
+                && headers.get('x-webtopup-recovery-cookie-present') === '1',
+        }), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+    }) as typeof fetch;
 
-test('session presence reports only paired cookies and never authenticates them', async () => {
-    for (const [cookies, expected] of [
-        [{}, false],
-        [{ [REFRESH_COOKIE]: 'refresh-only' }, false],
-        [{ [RECOVERY_COOKIE]: 'recovery-only' }, false],
-        [{ [REFRESH_COOKIE]: 'unvalidated', [RECOVERY_COOKIE]: 'unvalidated' }, true],
-    ] as const) {
-        const reply = {
-            headers: {} as Record<string, string>,
-            body: undefined as unknown,
-            header(name: string, value: string) { this.headers[name] = value; return this; },
-            send(body: unknown) { this.body = body; return this; },
-        };
-        await sessionPresence({ cookies, headers: {} } as never, reply as never);
-        assert.deepEqual(reply.body, { hasSession: expected });
-        assert.equal(reply.headers['Cache-Control'], 'no-store');
-    }
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2' });
+
+    const paired = await app.inject({
+        method: 'GET',
+        url: '/api/v2/auth/session-presence',
+        headers: {
+            cookie: `${REFRESH_COOKIE}=raw-refresh-secret; ${RECOVERY_COOKIE}=raw-recovery-secret; unrelated=not-forwarded`,
+            'sec-fetch-site': 'same-origin',
+        },
+    });
+    assert.equal(paired.statusCode, 200);
+    assert.deepEqual(paired.json(), { hasSession: true });
+    assert.equal(paired.headers['cache-control'], 'no-store');
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/auth/session-presence');
+    assert.equal(forwarded[0].headers.has('cookie'), false);
+    assert.equal(forwarded[0].headers.get('x-webtopup-refresh-cookie-present'), '1');
+    assert.equal(forwarded[0].headers.get('x-webtopup-recovery-cookie-present'), '1');
+    assert.equal([...forwarded[0].headers.values()].some((value) => value.includes('raw-refresh-secret') || value.includes('raw-recovery-secret') || value.includes('not-forwarded')), false);
+
+    const missing = await app.inject({
+        method: 'GET',
+        url: '/api/v2/auth/session-presence',
+        headers: {
+            'x-webtopup-refresh-cookie-present': '1',
+            'x-webtopup-recovery-cookie-present': '1',
+        },
+    });
+    assert.equal(missing.statusCode, 200);
+    assert.deepEqual(missing.json(), { hasSession: false });
+    assert.equal(forwarded[1].headers.has('x-webtopup-refresh-cookie-present'), false);
+    assert.equal(forwarded[1].headers.has('x-webtopup-recovery-cookie-present'), false);
+
+    const crossSite = await app.inject({
+        method: 'GET',
+        url: '/api/v2/auth/session-presence',
+        headers: { 'sec-fetch-site': 'cross-site' },
+    });
+    assert.equal(crossSite.statusCode, 403);
+    assert.equal(forwarded.length, 2);
 });
-
-test('session presence denies cross-site fetch and refresh still rejects missing credentials', async () => {
-    const reply = {
-        statusCode: 200,
-        body: undefined as unknown,
-        header() { return this; },
-        status(code: number) { this.statusCode = code; return this; },
-        send(body: unknown) { this.body = body; return this; },
+test('2FA setup forwards the generated QR payload from Rust unchanged', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    process.env.API_V2_PROXY_SECRET = 'two-factor-qr-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    const payload = {
+        secret: 'JBSWY3DPEHPK3PXP',
+        otpauthUrl: 'otpauth://totp/PPOB%20Admin:test%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=PPOB%20Admin',
+        qrCodeDataUrl: 'data:image/png;base64,generated-by-rust',
     };
-    await sessionPresence({ cookies: {}, headers: { 'sec-fetch-site': 'cross-site' } } as never, reply as never);
-    assert.equal(reply.statusCode, 403);
-    await requireRefreshCookies({ cookies: {} } as never, reply as never);
-    assert.equal(reply.statusCode, 401);
-    assert.deepEqual(reply.body, { error: { code: 'AUTH_TOKEN_INVALID', message: 'Invalid refresh token' } });
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: '12345678-1234-4234-8234-123456789abc', email: 'staff@example.test', role: 'admin', permissions: [] },
+                sessionId: '12345678-1234-4234-8234-123456789abd',
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        forwarded.push({ url, headers });
+        return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, {
+        prefix: '/api/v2',
+        authRateLimit: async () => undefined,
+    });
+
+    const response = await app.inject({
+        method: 'POST',
+        url: '/api/v2/auth/2fa/setup',
+        headers: {
+            authorization: 'Bearer test-access-token',
+            origin: 'http://localhost:9006',
+            'content-type': 'application/json',
+        },
+        payload: {},
+    });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), payload);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/auth/2fa/setup');
+    assert.equal(forwarded[0].headers.has('cookie'), false);
+    assert.equal(forwarded[0].headers.get('x-api-v2-proxy-secret'), 'two-factor-qr-gateway-secret-for-test');
+});
+test('single-setting update denial is forwarded to Rust after the gateway permission check', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    process.env.API_V2_PROXY_SECRET = 'settings-single-update-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    let admissionPermissions = ['manageSettings'];
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: '12345678-1234-4234-8234-123456789abc', email: 'staff@example.test', role: 'admin', permissions: admissionPermissions },
+                sessionId: '12345678-1234-4234-8234-123456789abd',
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        forwarded.push({ url, headers: new Headers(init?.headers) });
+        return new Response(JSON.stringify({
+            message: 'Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi',
+            error: {
+                code: 'SETTINGS_SINGLE_MUTATION_DISABLED',
+                message: 'Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi',
+            },
+        }), { status: 405, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2', authRateLimit: async () => undefined });
+
+    const headers = {
+        authorization: 'Bearer test-access-token',
+        origin: 'http://localhost:9006',
+        'content-type': 'application/json',
+    };
+    const response = await app.inject({
+        method: 'PUT',
+        url: '/api/v2/settings/admin/siteName',
+        headers,
+        payload: { value: 'ignored' },
+    });
+    assert.equal(response.statusCode, 405);
+    assert.equal(response.json().error.code, 'SETTINGS_SINGLE_MUTATION_DISABLED');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/settings/admin/siteName');
+    assert.equal(forwarded[0].headers.get('x-api-v2-proxy-secret'), 'settings-single-update-gateway-secret-for-test');
+    assert.equal(JSON.parse(forwarded[0].headers.get('x-webtopup-user-permissions') ?? '{}').manageSettings, true);
+
+    admissionPermissions = [];
+    const forbidden = await app.inject({ method: 'PUT', url: '/api/v2/settings/admin/siteName', headers, payload: { value: 'ignored' } });
+    assert.equal(forbidden.statusCode, 403);
+    assert.equal(forwarded.length, 1);
+});
+test('legacy slider reorder denial comes from Rust and keeps manageSettings gateway guard', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    process.env.API_V2_PROXY_SECRET = 'legacy-slider-reorder-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    let admissionPermissions = ['manageSettings'];
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: '12345678-1234-4234-8234-123456789abc', email: 'staff@example.test', role: 'admin', permissions: admissionPermissions },
+                sessionId: '12345678-1234-4234-8234-123456789abd',
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        forwarded.push({ url, headers: new Headers(init?.headers) });
+        return new Response(JSON.stringify({
+            message: 'Urutan slider lama tidak tersedia',
+            error: {
+                code: 'SLIDER_LEGACY_REORDER_DISABLED',
+                message: 'Urutan slider lama tidak tersedia',
+            },
+        }), { status: 405, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2', authRateLimit: async () => undefined });
+
+    const headers = {
+        authorization: 'Bearer test-access-token',
+        origin: 'http://localhost:9006',
+        'content-type': 'application/json',
+    };
+    const response = await app.inject({
+        method: 'PUT',
+        url: '/api/v2/sliders/admin/sort-order',
+        headers,
+        payload: { sliders: [] },
+    });
+    assert.equal(response.statusCode, 405);
+    assert.equal(response.json().error.code, 'SLIDER_LEGACY_REORDER_DISABLED');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/sliders/admin/sort-order');
+    assert.equal(forwarded[0].headers.get('x-api-v2-proxy-secret'), 'legacy-slider-reorder-gateway-secret-for-test');
+    assert.equal(JSON.parse(forwarded[0].headers.get('x-webtopup-user-permissions') ?? '{}').manageSettings, true);
+
+    admissionPermissions = [];
+    const forbidden = await app.inject({ method: 'PUT', url: '/api/v2/sliders/admin/sort-order', headers, payload: { sliders: [] } });
+    assert.equal(forbidden.statusCode, 403);
+    assert.equal(forwarded.length, 1);
+});
+test('slider hard-delete denial comes from Rust and retains the gateway permission check', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    process.env.API_V2_PROXY_SECRET = 'slider-hard-delete-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    let admissionPermissions = ['manageSettings'];
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: '12345678-1234-4234-8234-123456789abc', email: 'staff@example.test', role: 'admin', permissions: admissionPermissions },
+                sessionId: '12345678-1234-4234-8234-123456789abd',
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        forwarded.push({ url, headers: new Headers(init?.headers) });
+        return new Response(JSON.stringify({
+            message: 'Penghapusan permanen slider tidak tersedia',
+            error: {
+                code: 'SLIDER_HARD_DELETE_DISABLED',
+                message: 'Penghapusan permanen slider tidak tersedia',
+            },
+        }), { status: 405, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2', authRateLimit: async () => undefined });
+
+    const headers = {
+        authorization: 'Bearer test-access-token',
+        origin: 'http://localhost:9006',
+    };
+    const response = await app.inject({
+        method: 'DELETE',
+        url: '/api/v2/sliders/admin/12345678-1234-4234-8234-123456789abc',
+        headers,
+    });
+    assert.equal(response.statusCode, 405);
+    assert.equal(response.json().error.code, 'SLIDER_HARD_DELETE_DISABLED');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/sliders/admin/12345678-1234-4234-8234-123456789abc');
+    assert.equal(forwarded[0].headers.get('x-api-v2-proxy-secret'), 'slider-hard-delete-gateway-secret-for-test');
+    assert.equal(JSON.parse(forwarded[0].headers.get('x-webtopup-user-permissions') ?? '{}').manageSettings, true);
+
+    admissionPermissions = [];
+    const forbidden = await app.inject({
+        method: 'DELETE',
+        url: '/api/v2/sliders/admin/12345678-1234-4234-8234-123456789abc',
+        headers,
+    });
+    assert.equal(forbidden.statusCode, 403);
+    assert.equal(forwarded.length, 1);
+});
+test('step-up gateway forwards actionGroup unchanged for Rust validation', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    const originalOrigins = process.env.CORS_ORIGINS;
+    process.env.API_V2_PROXY_SECRET = 'step-up-forwarding-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    process.env.CORS_ORIGINS = 'http://localhost:9006';
+    const forwarded: Array<{ url: string; headers: Headers; body: unknown }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: '12345678-1234-4234-8234-123456789abc', email: 'staff@example.test', role: 'admin', permissions: [] },
+                sessionId: '12345678-1234-4234-8234-123456789abd',
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        forwarded.push({ url, headers, body });
+        return new Response(JSON.stringify({ error: { code: 'AUTH_STEP_UP_INVALID', message: 'Invalid action group' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+        });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+        if (originalOrigins === undefined) delete process.env.CORS_ORIGINS;
+        else process.env.CORS_ORIGINS = originalOrigins;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2', authRateLimit: async () => undefined });
+
+    const response = await app.inject({
+        method: 'POST',
+        url: '/api/v2/auth/step-up',
+        headers: {
+            authorization: 'Bearer test-access-token',
+            origin: 'http://localhost:9006',
+            'content-type': 'application/json',
+            'x-step-up-token': 'untrusted-browser-grant',
+            'x-step-up-group': 'finance.refund',
+            'x-webtopup-step-up-token': 'forged-trusted-grant',
+            'x-webtopup-step-up-group': 'finance.refund',
+        },
+        payload: { password: 'test-password', otp: '123456', actionGroup: ' unknown-group ' },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().error.code, 'AUTH_STEP_UP_INVALID');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/auth/step-up');
+    assert.deepEqual(forwarded[0].body, {
+        password: 'test-password',
+        otp: '123456',
+        actionGroup: ' unknown-group ',
+    });
+    for (const header of ['x-step-up-token', 'x-step-up-group', 'x-webtopup-step-up-token', 'x-webtopup-step-up-group']) {
+        assert.equal(forwarded[0].headers.has(header), false, header);
+    }
 });

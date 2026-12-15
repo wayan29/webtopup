@@ -8,7 +8,10 @@ use axum::{
 use serde_json::Value;
 use sqlx::Row;
 
-use crate::{security::require_proxy_context, state::AppState};
+use crate::{
+    security::{require_proxy_context, require_sql_permission},
+    state::AppState,
+};
 
 use super::{
     internal_error, status_message,
@@ -19,7 +22,7 @@ pub async fn admin_all(
     headers: axum::http::HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if let Err(response) = require_proxy_context(&headers, &state) {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageVendors").await {
         return response;
     }
     let rows = match sqlx::query("SELECT id,name,slug,api_base_url,config,low_balance_threshold,status,created_at,updated_at FROM vendors ORDER BY created_at DESC,id")
@@ -174,5 +177,44 @@ fn vendor_item_from_row(row: sqlx::postgres::PgRow) -> VendorItem {
             .to_rfc3339(),
         version: 0,
         slug: Some(row.get("slug")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::RotationKeyRing;
+    use axum::http::{header::AUTHORIZATION, HeaderValue, StatusCode};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn admin_all_requires_authenticated_permission_before_querying_vendors() {
+        let proxy_secret = "p".repeat(32);
+        let keys =
+            RotationKeyRing::parse("test", &format!("test:{}", URL_SAFE_NO_PAD.encode([7; 32])))
+                .unwrap();
+        let state = Arc::new(AppState {
+            pg_pool: sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(50))
+                .connect_lazy("postgres://test:test@127.0.0.1/vendor_admin_unit")
+                .unwrap(),
+            proxy_secret: proxy_secret.clone(),
+            jwt_secret: "j".repeat(32),
+            session_token_hash_secret: "h".repeat(32),
+            rotation_keys: keys.clone(),
+            recovery_encryption_keys: keys,
+            slider_mutation_readiness: Default::default(),
+        });
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-api-v2-proxy-secret",
+            HeaderValue::from_str(&proxy_secret).unwrap(),
+        );
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer invalid"));
+
+        let response = admin_all(headers, State(state)).await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }

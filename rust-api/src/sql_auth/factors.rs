@@ -1,5 +1,7 @@
 use super::*;
+use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 
@@ -252,6 +254,40 @@ fn url(value: &str) -> String {
         })
         .collect()
 }
+fn setup_qr_data_url(otpauth_url: &str) -> Option<String> {
+    if otpauth_url.len() > 4096 || !otpauth_url.starts_with("otpauth://totp/") {
+        return None;
+    }
+    let code =
+        qrcode::QrCode::with_error_correction_level(otpauth_url.as_bytes(), qrcode::EcLevel::M)
+            .ok()?;
+    let side = u32::try_from(code.width())
+        .ok()?
+        .checked_add(8)?
+        .checked_mul(4)?;
+    let image = code
+        .render::<image::Rgba<u8>>()
+        .module_dimensions(4, 4)
+        .dark_color(image::Rgba([0, 0, 0, 0xff]))
+        .light_color(image::Rgba([0xff, 0xff, 0xff, 0xff]))
+        .build();
+    if image.width() != side || image.height() != side {
+        return None;
+    }
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
 pub async fn two_factor_setup(headers: HeaderMap, State(state): State<Arc<AppState>>) -> ApiResult {
     let auth = current(&headers, &state).await?;
     let mut tx = state.pg_pool.begin().await?;
@@ -296,8 +332,9 @@ pub async fn two_factor_setup(headers: HeaderMap, State(state): State<Arc<AppSta
         url(&user.email),
         url(&issuer)
     );
+    let qr_code_data_url = setup_qr_data_url(&otpauth);
     Ok(Json(
-        json!({"secret":secret,"otpauthUrl":otpauth,"qrCodeDataUrl":null}),
+        json!({"secret":secret,"otpauthUrl":otpauth,"qrCodeDataUrl":qr_code_data_url}),
     ))
 }
 #[derive(Deserialize)]
@@ -561,6 +598,19 @@ pub(super) async fn admit_recovery(
         None
     })
 }
+fn normalize_step_up_action_group(value: Option<&Value>) -> Result<&str, AuthError> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "AUTH_STEP_UP_REQUIRED",
+                "Kelompok aksi tidak valid",
+            )
+        })
+}
 const GROUPS: &[&str] = &[
     "finance.adjust_balance",
     "finance.refund",
@@ -663,7 +713,7 @@ pub struct StepPayload {
     password: String,
     otp: Option<String>,
     otp_code: Option<String>,
-    action_group: String,
+    action_group: Option<Value>,
 }
 pub async fn step_up(
     State(state): State<Arc<AppState>>,
@@ -672,7 +722,8 @@ pub async fn step_up(
 ) -> ApiResult {
     let auth = current(&headers, &state).await?;
     staff(&auth)?;
-    if !GROUPS.contains(&payload.action_group.as_str()) {
+    let action_group = normalize_step_up_action_group(payload.action_group.as_ref())?;
+    if !GROUPS.contains(&action_group) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "AUTH_STEP_UP_INVALID",
@@ -740,7 +791,7 @@ pub async fn step_up(
         &Grant {
             sub: user.id,
             sid: id,
-            action_group: payload.action_group.clone(),
+            action_group: action_group.to_string(),
             purpose: "step-up".into(),
             iat: now.timestamp(),
             exp,
@@ -749,12 +800,13 @@ pub async fn step_up(
     )?;
     tx.commit().await?;
     Ok(Json(
-        json!({"stepUpToken":token,"actionGroup":payload.action_group,"expiresAt":exp}),
+        json!({"stepUpToken":token,"actionGroup":action_group,"expiresAt":exp}),
     ))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::GenericImageView;
     #[test]
     fn otp_replay_is_rejected_at_counter_boundary() {
         let seed = b"12345678901234567890";
@@ -775,5 +827,62 @@ mod tests {
             change_aad(user, source, "two_factor_confirm", id),
             change_aad(user, Uuid::new_v4(), "two_factor_confirm", id)
         );
+    }
+    #[test]
+    fn setup_qr_data_url_encodes_an_rgb_png_with_quiet_zone_and_expected_colors() {
+        let uri = "otpauth://totp/PPOB%20Admin:owner%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=PPOB%20Admin";
+        let data_url = setup_qr_data_url(uri).unwrap();
+        let (media_type, encoded) = data_url.split_once(',').unwrap();
+        assert_eq!(media_type, "data:image/png;base64");
+
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let image = image::load_from_memory(&png).unwrap();
+        assert_eq!(image.color(), image::ColorType::Rgba8);
+        let code = qrcode::QrCode::with_error_correction_level(uri.as_bytes(), qrcode::EcLevel::M)
+            .unwrap();
+        let expected_side = (code.width() as u32 + 8) * 4;
+        assert_eq!(
+            (image.width(), image.height()),
+            (expected_side, expected_side)
+        );
+        assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert!(image
+            .pixels()
+            .any(|(_, _, pixel)| pixel.0 == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn setup_qr_data_url_rejects_non_totp_and_oversized_input() {
+        assert!(setup_qr_data_url("https://example.test").is_none());
+        let oversized_uri = format!("otpauth://totp/{}", "x".repeat(4096));
+        assert!(setup_qr_data_url(&oversized_uri).is_none());
+    }
+
+    #[test]
+    fn step_up_action_group_trims_strings_and_rejects_invalid_input() {
+        let padded = json!(" finance.refund ");
+        let normalized = normalize_step_up_action_group(Some(&padded)).unwrap();
+        assert_eq!(normalized, "finance.refund");
+        assert!(GROUPS.contains(&normalized));
+
+        let missing = normalize_step_up_action_group(None).unwrap_err();
+        assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+        assert_eq!(missing.code, "AUTH_STEP_UP_REQUIRED");
+        assert_eq!(missing.message, "Kelompok aksi tidak valid");
+
+        for value in [json!(null), json!(42), json!([]), json!(" \t ")] {
+            let error = normalize_step_up_action_group(Some(&value)).unwrap_err();
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+            assert_eq!(error.code, "AUTH_STEP_UP_REQUIRED");
+            assert_eq!(error.message, "Kelompok aksi tidak valid");
+        }
+
+        let unknown = json!("unknown-group");
+        let normalized = normalize_step_up_action_group(Some(&unknown)).unwrap();
+        assert!(!GROUPS.contains(&normalized));
     }
 }

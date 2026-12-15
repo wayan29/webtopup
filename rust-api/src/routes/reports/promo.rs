@@ -1,6 +1,6 @@
 use super::{sql_sales, SalesSummaryQuery};
 use crate::{
-    security::{require_proxy_context, ErrorResponse},
+    security::{require_permission, require_proxy_context, ErrorResponse},
     state::AppState,
 };
 use axum::{
@@ -75,6 +75,9 @@ pub async fn promo_summary(
     State(state): State<Arc<AppState>>,
     Query(query): Query<SalesSummaryQuery>,
 ) -> Response {
+    if let Err(response) = require_permission(&headers, &state, "viewReports").await {
+        return response;
+    }
     if let Err(response) = require_proxy_context(&headers, &state) {
         return response;
     }
@@ -94,6 +97,9 @@ pub async fn promo_export(
     State(state): State<Arc<AppState>>,
     Query(query): Query<SalesSummaryQuery>,
 ) -> Response {
+    if let Err(response) = require_permission(&headers, &state, "viewReports").await {
+        return response;
+    }
     if let Err(response) = require_proxy_context(&headers, &state) {
         return response;
     }
