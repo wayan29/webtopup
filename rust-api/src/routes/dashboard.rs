@@ -43,3 +43,53 @@ pub async fn ops_snapshot(
     })
     .into_response()
 }
+
+#[cfg(test)]
+mod proxy_guard_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use chrono::{Duration, Utc};
+    use jsonwebtoken::{EncodingKey, Header};
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn validly_signed_bearer_without_proxy_secret_is_rejected_before_database_access() {
+        let state = crate::security::test_app_state_with_proxy_secret(
+            "dashboard-proxy-secret-for-unit-tests-32chars",
+        );
+        let now = Utc::now();
+        let claims = crate::sql_auth::AccessClaims {
+            sub: Uuid::new_v4().to_string(),
+            sid: Uuid::new_v4().to_string(),
+            session_version: 1,
+            role: "owner".into(),
+            iat: now.timestamp(),
+            exp: (now + Duration::minutes(5)).timestamp(),
+            jti: Uuid::new_v4().to_string(),
+            token_type: "access".into(),
+        };
+        let token = jsonwebtoken::encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(state.jwt_secret.as_bytes()),
+        )
+        .expect("valid signed access token");
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}")
+                .parse()
+                .expect("authorization header"),
+        );
+
+        let response = ops_snapshot(headers, State(state)).await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body");
+        let payload: Value = serde_json::from_slice(&body).expect("JSON error response");
+        assert_eq!(payload["error"]["code"], "AUTH_TOKEN_INVALID");
+    }
+}
