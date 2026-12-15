@@ -12,9 +12,11 @@ function phoneDigits(value: string): string | null {
     return phone.replace(/[^0-9]/g, '');
 }
 
-function isIndonesianMobileNumber(digits: string): boolean {
+export function normalizeMobile(value: string): string | null {
+    const digits = phoneDigits(value);
+    if (!digits) return null;
     const normalized = digits.startsWith('62') ? `0${digits.slice(2)}` : digits.startsWith('8') ? `0${digits}` : digits;
-    return normalized.startsWith('08') && normalized.length >= 10 && normalized.length <= 15;
+    return normalized.startsWith('08') && normalized.length >= 10 && normalized.length <= 15 ? normalized : null;
 }
 
 export function destinationError(
@@ -30,8 +32,7 @@ export function destinationError(
     }
 
     if (kind === 'operator') {
-        const digits = phoneDigits(destination);
-        if (!digits || !isIndonesianMobileNumber(digits)) {
+        if (!normalizeMobile(destination)) {
             return 'Masukkan nomor operator Indonesia yang valid (10–15 digit).';
         }
     } else if (kind === 'freefire' || kind === 'mobilelegends') {
@@ -58,8 +59,7 @@ export function secondaryTargetError(value: string, game?: 'freefire' | 'mobilel
 }
 
 export function whatsappError(value: string): string | null {
-    const digits = phoneDigits(value);
-    if (!digits || !isIndonesianMobileNumber(digits)) {
+    if (!normalizeMobile(value)) {
         return 'Masukkan nomor WhatsApp Indonesia yang valid (10–15 digit).';
     }
     return null;

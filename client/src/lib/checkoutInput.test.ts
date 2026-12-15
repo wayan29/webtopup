@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { destinationError, secondaryTargetError, whatsappError } from './checkoutInput.ts';
+import { destinationError, normalizeMobile, secondaryTargetError, whatsappError } from './checkoutInput.ts';
 
 test('generic destination accepts text IDs up to 120 characters', () => {
     assert.equal(destinationError(' player-123 '), null);
@@ -13,6 +13,7 @@ test('generic destination accepts text IDs up to 120 characters', () => {
 test('operator destination follows Indonesian phone normalization and length rules', () => {
     for (const phone of ['081234567890', '+62 812-3456-7890', '6281234567890', '81234567890']) {
         assert.equal(destinationError(phone, 'operator'), null);
+        assert.equal(normalizeMobile(phone), '081234567890');
     }
     for (const phone of ['1', '081234567', '0812345678901234', '02123456789', '08abc4567890', '0812.3456.7890']) {
         assert.equal(destinationError(phone, 'operator'), 'Masukkan nomor operator Indonesia yang valid (10–15 digit).');

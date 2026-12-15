@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import { 
     ArrowLeft, 
@@ -32,7 +32,8 @@ import {
 } from '../api/guestCheckoutSubmission';
 import { useAuthStore } from '../store/useAuthStore';
 import { sanitizeRichHtml } from '../lib/sanitizeRichHtml';
-import { destinationError, secondaryTargetError, whatsappError, DESTINATION_MAX_LENGTH, WHATSAPP_MAX_LENGTH } from '../lib/checkoutInput';
+import { isAxiosError } from 'axios';
+import { destinationError, normalizeMobile, secondaryTargetError, whatsappError, DESTINATION_MAX_LENGTH, WHATSAPP_MAX_LENGTH } from '../lib/checkoutInput';
 import OperatorIcon from '../components/OperatorIcon';
 import HomeCountdown from '../components/HomeCountdown';
 import TurnstileField, { type TurnstileFieldHandle } from '../components/TurnstileField';
@@ -499,6 +500,7 @@ export default function Order() {
             : operator?.validationType;
     const requiresSecondaryTarget = Boolean(selectedValidation?.secondaryTargetLabel) || validationKind === 'mobilelegends' || Boolean(operator?.hasServerId);
     const destinationIssue = destinationError(target, validationKind, operator?.userIdType);
+    const normalizedTarget = validationKind === 'operator' ? normalizeMobile(target) : target.trim();
     const secondaryTargetIssue = requiresSecondaryTarget
         ? secondaryTargetError(serverId, validationKind === 'mobilelegends' ? 'mobilelegends' : undefined)
         : null;
@@ -512,9 +514,19 @@ export default function Order() {
         setTimeout(() => setCopied(null), 2000);
     };
 
-    // Validation function
+    const validationRequest = useRef<AbortController | null>(null);
+    useLayoutEffect(() => {
+        setValidationResult(null);
+        setValidationChecked(false);
+        setValidating(false);
+        return () => validationRequest.current?.abort();
+    }, [operatorId, typeId, selectedProduct?._id, validationKind, target, serverId]);
+
     const handleValidation = useCallback(async () => {
-        if (!canValidate) return;
+        if (!canValidate || !normalizedTarget) return;
+        validationRequest.current?.abort();
+        const request = new AbortController();
+        validationRequest.current = request;
         setValidating(true);
         setValidationResult(null);
 
@@ -533,7 +545,7 @@ export default function Order() {
                     break;
                 case 'operator':
                     endpoint = '/validate/operator';
-                    payload = { phoneNumber: target.trim() };
+                    payload = { phoneNumber: normalizedTarget };
                     break;
                 default:
                     setValidationChecked(true);
@@ -541,21 +553,26 @@ export default function Order() {
                     return;
             }
 
-            const res = await apiV2.post(endpoint, payload);
+            const res = await apiV2.post(endpoint, payload, { signal: request.signal });
+            if (request.signal.aborted) return;
             setValidationResult(res.data);
             setValidationChecked(true);
-        } catch (error: any) {
+        } catch (error) {
+            if (request.signal.aborted) return;
+            const message = isAxiosError<{ message?: unknown }>(error) && error.response?.data?.message;
             setValidationResult({
                 success: false,
-                message: error.response?.data?.message || 'Validasi gagal'
+                message: typeof message === 'string' && message ? message : 'Validasi gagal'
             });
             setValidationChecked(true);
         } finally {
-            setValidating(false);
+            if (!request.signal.aborted) {
+                validationRequest.current = null;
+                setValidating(false);
+            }
         }
-    }, [canValidate, validationKind, target, serverId]);
+    }, [canValidate, validationKind, target, normalizedTarget, serverId]);
 
-    // Reset validation when target or serverId changes
     const transitionGuestCheckoutSubmission = useCallback((event: Parameters<typeof guestCheckoutSubmissionTransition>[1]) => {
         const next = guestCheckoutSubmissionTransition(guestCheckoutStateRef.current, event);
         guestCheckoutStateRef.current = next;
@@ -569,24 +586,19 @@ export default function Order() {
     const handleTargetChange = (value: string) => {
         clearGuestCheckoutSubmission();
         setTarget(value);
-        setValidationResult(null);
-        setValidationChecked(false);
     };
 
     const handleServerIdChange = (value: string) => {
         clearGuestCheckoutSubmission();
         setServerId(value);
-        setValidationResult(null);
-        setValidationChecked(false);
     };
 
     const showTurnstile = shouldRenderTurnstile(publicSettings);
     const siteKey = turnstileSiteKey(publicSettings);
     const handleSubmit = async () => {
-        const normalizedTarget = target.trim();
         const normalizedServerId = serverId.trim();
         const normalizedWhatsapp = whatsapp.trim();
-        if (!selectedProduct || destinationIssue) {
+        if (!selectedProduct || !normalizedTarget || destinationIssue) {
             setDestinationTouched(true);
             alert(destinationIssue || 'Mohon lengkapi data');
             return;
