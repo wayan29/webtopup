@@ -19,6 +19,7 @@ pub mod articles;
 pub mod audit_logs;
 #[path = "auth_sql.rs"]
 pub mod auth;
+pub(crate) mod checkout_validation;
 pub mod content;
 pub mod dashboard;
 pub mod deposits;
