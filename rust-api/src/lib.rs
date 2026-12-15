@@ -1,3 +1,5 @@
+pub mod browser_identity;
+pub mod identity_fixture;
 #[path = "postgres_auth.rs"]
 pub mod postgres_auth;
 pub mod services;
