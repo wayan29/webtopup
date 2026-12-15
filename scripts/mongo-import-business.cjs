@@ -5,6 +5,8 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
     maps ||= {};
     const conflicts = [];
     const planned = new Map();
+    const seenSourceIds = new Map();
+    const seenNaturalKeys = new Map();
     const staff = new Set(['owner', 'admin', 'cs', 'customer_service', 'staff', 'superadmin']);
     const users = new Map((data.users || []).map(row => [String(oid(row._id)), row]));
     const collections = ['sliders', 'paymentcategories', 'paymentmethods', 'flashsales', 'articles', 'vouchers'];
@@ -62,25 +64,47 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
         return actual === expected;
     }
     function conflict(collection, reason) {
+        report[collection].blocked++;
         report[collection].reasons.push(reason);
         conflicts.push(collection);
-        invalid(reason);
+        const error = new Error(reason);
+        error.importConflict = true;
+        throw error;
     }
     async function store(collection, table, source, values, natural = []) {
-        const legacy = String(oid(source._id));
-        if (!/^[a-f\d]{24}$/i.test(legacy)) invalid('Invalid source ID');
+        const legacy = String(oid(source._id)).toLowerCase();
+        if (!/^[0-9a-f]{24}$/.test(legacy)) conflict(collection, 'Malformed or missing Mongo ObjectId; row identity is ambiguous');
+        const sourceIds = seenSourceIds.get(collection) || new Set();
+        if (sourceIds.has(legacy)) conflict(collection, 'Duplicate Mongo ObjectId in source collection; row identity is ambiguous');
+        sourceIds.add(legacy);
+        seenSourceIds.set(collection, sourceIds);
         const target = id(collection, legacy);
         const row = { id: target, ...values };
+        const keyGroups = natural.map(keys => Array.isArray(keys) ? keys : [keys]);
+        const keysForCollection = seenNaturalKeys.get(collection) || new Map();
+        for (const keys of keyGroups) {
+            const signature = JSON.stringify(keys.map(field => field === 'name' && table === 'payment_categories'
+                ? String(row[field]).toLowerCase()
+                : row[field]));
+            const priorSourceId = keysForCollection.get(signature);
+            if (priorSourceId !== undefined && priorSourceId !== legacy) conflict(collection, 'Distinct source rows share a natural key; refusing ambiguous identity mapping');
+            keysForCollection.set(signature, legacy);
+        }
+        if (keyGroups.length) seenNaturalKeys.set(collection, keysForCollection);
         const columns = Object.keys(row);
         const clauses = ['id = $1'];
         const parameters = [target];
-        for (const key of natural) {
-            parameters.push(row[key]);
-            clauses.push(key === 'name' && table === 'payment_categories' ? `lower(name) = lower($${parameters.length})` : `${key} = $${parameters.length}`);
+        for (const keys of keyGroups) {
+            const parts = keys.map(key => {
+                parameters.push(row[key]);
+                const placeholder = `$${parameters.length}`;
+                return key === 'name' && table === 'payment_categories' ? `lower(name) = lower(${placeholder})` : `${key} = ${placeholder}`;
+            });
+            clauses.push(`(${parts.join(' AND ')})`);
         }
         const result = await client.query(`SELECT * FROM ${table} WHERE ${clauses.join(' OR ')}`, parameters);
         const pending = planned.get(table) || [];
-        const matches = [...result.rows, ...pending.filter(other => other.id === target || natural.some(key => key === 'name' && table === 'payment_categories' ? other.name.toLowerCase() === row.name.toLowerCase() : other[key] === row[key]))];
+        const matches = [...result.rows, ...pending.filter(other => other.id === target || keyGroups.some(keys => keys.every(key => key === 'name' && table === 'payment_categories' ? other.name.toLowerCase() === row.name.toLowerCase() : other[key] === row[key])))];
         const unique = [...new Map(matches.map(match => [match.id, match])).values()];
         if (unique.length > 1) conflict(collection, 'Conflicting target ID and natural keys');
         if (unique.length) {
@@ -102,6 +126,7 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
         for (const source of data[collection] || []) {
             try { await run(source); }
             catch (error) {
+                if (error.importConflict) throw new Error(`Business import conflicts in ${collection}; refusing ambiguous identity mapping`, { cause: error });
                 if (!error.sourceInvalid) throw new Error(`Business mapping failed in ${collection}; database details suppressed`, { cause: error });
                 report[collection].blocked++;
                 if (!report[collection].reasons.includes(error.message)) report[collection].reasons.push(error.message);
@@ -126,7 +151,7 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
         await store('paymentcategories', 'payment_categories', source, {
             name: text(source.name, 'name', false), slug: text(source.slug, 'slug', false), icon: text(source.icon ?? '', 'icon'),
             sort_order: number(source.order, 'order', true, 1), status: source.status, ...timestamps(source),
-        }, ['name', 'slug']);
+        }, [['slug'], ['name']]);
     });
     await each('paymentmethods', async source => {
         if (!['active', 'inactive'].includes(source.status)) invalid('Invalid status');
@@ -177,7 +202,7 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
             title: text(source.title, 'title', false), slug: text(source.slug, 'slug', false), excerpt: text(source.excerpt, 'excerpt'),
             content: text(source.content, 'content'), category: text(source.category, 'category'), status: source.status,
             image: text(source.image ?? '', 'image'), created_by: actor(source.createdBy, 'articles', 'created_by'), ...timestamps(source),
-        }, ['slug']);
+        }, [['slug']]);
     });
     await each('vouchers', async source => {
         // Legacy balance vouchers are single-use. A consumed balance voucher must be
@@ -199,7 +224,7 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
             archive_reason: source.archiveReason == null ? null : text(source.archiveReason, 'archiveReason'),
             archived_at: source.archivedAt == null ? null : date(source.archivedAt, 'archivedAt'),
             created_at: created, updated_at: source.updatedAt == null ? created : date(source.updatedAt, 'updatedAt'),
-        }, ['code']);
+        }, [['code']]);
     });
     // Parent owns financial/member import. These source logs have no verified
     // field-preserving runtime migration and are explicitly not generic JSON blobs.

@@ -84,15 +84,48 @@ async function migrate(client, data, { apply, id, oid, report, maps }) {
     let conflicts = 0;
     async function importRows(collection, table, keyGroups, makeRow) {
         const existing = (await client.query(`SELECT * FROM ${table}`)).rows;
+        const seenSourceIds = new Set();
+        const seenNaturalKeys = keyGroups.map(() => new Map());
         for (const doc of data[collection] || []) {
-            const sourceId = legacy(doc._id);
+            const sourceId = legacy(doc._id).toLowerCase();
+            if (!/^[0-9a-f]{24}$/.test(sourceId)) {
+                report[collection].blocked++;
+                conflicts++;
+                reason(collection, 'Malformed or missing Mongo ObjectId; row identity is ambiguous');
+                continue;
+            }
+            if (seenSourceIds.has(sourceId)) {
+                report[collection].blocked++;
+                conflicts++;
+                reason(collection, 'Duplicate Mongo ObjectId in source collection; row identity is ambiguous');
+                continue;
+            }
+            seenSourceIds.add(sourceId);
             let row;
             try {
-                if (!doc._id) throw new Error('missing source ID');
                 row = { id: id(collection, sourceId), ...makeRow(doc) };
             } catch (error) {
                 report[collection].blocked++;
                 reason(collection, `${sourceId}: ${error.message}`);
+                continue;
+            }
+            let duplicateSourceNaturalKey = false;
+            for (let index = 0; index < keyGroups.length; index++) {
+                const keys = keyGroups[index];
+                const signature = JSON.stringify(keys.map(key => key === 'name_lower'
+                    ? String(row.name).toLowerCase()
+                    : normalize(key, row[key])));
+                const priorSourceId = seenNaturalKeys[index].get(signature);
+                if (priorSourceId !== undefined && priorSourceId !== sourceId) {
+                    duplicateSourceNaturalKey = true;
+                    break;
+                }
+                seenNaturalKeys[index].set(signature, sourceId);
+            }
+            if (duplicateSourceNaturalKey) {
+                report[collection].blocked++;
+                conflicts++;
+                reason(collection, 'Distinct source rows share a natural key; refusing ambiguous identity mapping');
                 continue;
             }
             const matches = existing.filter(candidate => candidate.id === row.id || keyGroups.some(keys => keys.every(key => {

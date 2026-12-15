@@ -5,11 +5,20 @@ async function migrate(client, data, ctx) {
     const rows = data.users || [];
     const result = report.users = { source: rows.length, inserted: 0, existing: 0, blocked: 0, excluded: 0, reasons: [] };
     maps.users = new Map();
+    const sourceIds = new Set();
+    const sourceEmails = new Set();
+    const conflicts = [];
     for (const user of rows) {
         if (user.role !== 'member') { result.excluded++; continue; }
-        const legacyId = String(oid(user._id));
+        const legacyId = String(oid(user._id)).toLowerCase();
         const email = String(user.email || '').trim();
+        if (!/^[0-9a-f]{24}$/.test(legacyId)) { result.blocked++; result.reasons.push('Malformed or missing member ObjectId'); continue; }
+        if (sourceIds.has(legacyId)) { result.blocked++; result.reasons.push('Duplicate member ObjectId in source'); conflicts.push('users'); continue; }
+        sourceIds.add(legacyId);
         if (!email) { result.blocked++; result.reasons.push('Member has no email'); continue; }
+        const normalizedEmail = email.toLowerCase();
+        if (sourceEmails.has(normalizedEmail)) { result.blocked++; result.reasons.push('Duplicate normalized member email in source'); conflicts.push('users'); continue; }
+        sourceEmails.add(normalizedEmail);
         const existing = await client.query('SELECT id,role,balance,points FROM users WHERE normalized_email=lower(btrim($1)) OR id=$2', [email, id('users', legacyId)]);
         if (existing.rowCount) {
             const match = existing.rows[0];
@@ -43,5 +52,6 @@ async function migrate(client, data, ctx) {
         }
         result.inserted++;
     }
+    if (conflicts.length) throw new Error(`Member import conflicts in ${[...new Set(conflicts)].join(', ')}; refusing ambiguous identity mapping`);
 }
 module.exports = { migrate };
