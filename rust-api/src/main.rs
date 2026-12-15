@@ -14,6 +14,7 @@ mod wallet_store;
 use std::{env, net::SocketAddr, sync::Arc};
 
 use anyhow::Context;
+use routes::transactions::dispatch::Scope;
 use tracing::info;
 
 #[tokio::main]
@@ -35,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
     if env::args().nth(1).as_deref() == Some("tokovoucher-dispatch") {
         let worker = routes::transactions::tokovoucher_dispatch::Worker::from_env()?;
         tokio::select! {
-            _ = worker.run(&state.pg_pool) => {},
+            _ = worker.run(&state.pg_pool, Scope::MembersAndGuests) => {},
             _ = shutdown_signal() => {},
         }
         telemetry.shutdown();
@@ -43,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if env::args().nth(1).as_deref() == Some("digiflazz-dispatch") {
         let worker = routes::transactions::dispatch::Digiflazz::from_env()?;
-        let work = worker.run(&state.pg_pool);
+        let work = worker.run(&state.pg_pool, Scope::MembersAndGuests);
         tokio::pin!(work);
         tokio::select! {
             _ = &mut work => {},
@@ -139,7 +140,8 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     let dispatch = (env::var("PROVIDER_OUTBOX_ENABLED").as_deref() == Ok("true"))
-        .then(|| tokio::spawn(routes::transactions::dispatch::run(Arc::clone(&state))));
+        .then(|| routes::transactions::dispatch::start_members(state.pg_pool.clone()))
+        .transpose()?;
 
     info!(%addr, "API v2 listening");
     let result = axum::serve(listener, app)

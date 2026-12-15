@@ -664,6 +664,50 @@ pub async fn admin_transactions_export(
     (StatusCode::OK, response_headers, format!("\u{FEFF}{csv}")).into_response()
 }
 
+fn refund_allowed(state: &str, generation: i64, result: Option<&str>) -> bool {
+    matches!(
+        (state, generation, result),
+        ("pending", 0, None) | ("sent", _, Some("failed"))
+    )
+}
+
+// Call after locking financial_transactions, in the same order as settlement.
+// Hold both locks through the wallet update so a worker cannot claim mid-refund.
+async fn guard_manual_refund(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    reference: &str,
+) -> Result<(), Response> {
+    let delivery = sqlx::query_as::<_, (String, i64, Option<String>)>(
+        "SELECT state,lease_generation,provider_result FROM provider_outbox WHERE ref_id=$1 FOR UPDATE",
+    )
+    .bind(reference)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| internal_error())?;
+    if let Some((state, generation, result)) = delivery {
+        if !refund_allowed(&state, generation, result.as_deref()) {
+            return Err(status_message(
+                StatusCode::CONFLICT,
+                "Refund ditolak. Rekonsiliasi status pengiriman dengan provider terlebih dahulu.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_refund_requires_no_attempt_or_confirmed_failure() {
+    assert!(refund_allowed("pending", 0, None));
+    assert!(refund_allowed("sent", 1, Some("failed")));
+    for state in ["sending", "ambiguous", "sent", "pending", "unknown"] {
+        for result in [None, Some("pending"), Some("success")] {
+            assert!(!refund_allowed(state, 1, result), "{state}: {result:?}");
+        }
+    }
+    assert!(!refund_allowed("sending", 1, Some("failed")));
+    assert!(!refund_allowed("pending", 0, Some("pending")));
+}
+
 pub async fn refund_transaction(
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
@@ -743,6 +787,9 @@ pub async fn refund_transaction(
     }
     if row.get::<String, _>("status") == "success" {
         return status_message(StatusCode::BAD_REQUEST,"Transaksi sukses harus diubah ke failed dari edit status agar poin ikut direkonsiliasi");
+    }
+    if let Err(response) = guard_manual_refund(&mut tx, row.get("reference_id")).await {
+        return response;
     }
     let balance =
         match sqlx::query_scalar::<_, i64>("SELECT balance FROM users WHERE id=$1 FOR UPDATE")
@@ -857,6 +904,11 @@ pub async fn update_status(
     let old = row.get::<String, _>("status");
     let amount = row.get::<i64, _>("amount");
     let plan = apply_transition_plan(&old, row.get("refunded"), amount, &payload.status);
+    if plan.balance_delta > 0 {
+        if let Err(response) = guard_manual_refund(&mut tx, row.get("reference_id")).await {
+            return response;
+        }
+    }
     let now = chrono::Utc::now();
     let note = build_admin_status_note(&old, &payload.status, &payload.note);
     if plan.balance_delta != 0 {

@@ -3,6 +3,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
+use super::dispatch::Scope;
 use crate::routes::webhooks::apply_financial_webhook;
 
 pub(crate) struct Worker {
@@ -46,19 +47,19 @@ impl Worker {
         })
     }
 
-    pub(crate) async fn run(&self, pool: &PgPool) {
+    pub(crate) async fn run(&self, pool: &PgPool, scope: Scope) {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracing::info!("Toko Voucher CEKFF web wallet dispatch ready");
         loop {
             ticks.tick().await;
-            if let Err(error) = self.dispatch_one(pool).await {
+            if let Err(error) = self.dispatch_one(pool, scope).await {
                 tracing::warn!(%error, "Toko Voucher outbox operation failed");
             }
         }
     }
 
-    async fn dispatch_one(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+    async fn dispatch_one(&self, pool: &PgPool, scope: Scope) -> Result<(), sqlx::Error> {
         let job = sqlx::query_as::<_, (String, String)>(
             "WITH next AS (
                 SELECT o.ref_id,t.target FROM provider_outbox o
@@ -66,6 +67,7 @@ impl Worker {
                 JOIN products p ON p.id=t.product_id
                 WHERE o.state='pending' AND t.kind='member' AND t.status='pending' AND NOT t.refunded
                   AND t.source='web' AND o.payload->>'source'='web' AND t.amount>=5
+                  AND o.lease_generation=0 AND o.provider_result IS NULL
                   AND lower(trim(o.payload->>'provider'))='tokovoucher'
                   AND o.payload->>'productCode'='CEKFF' AND o.payload->>'sku'='CEKFF'
                   AND t.snapshot #>> '{product,code}'='CEKFF' AND t.snapshot #>> '{product,vendorSku}'='CEKFF'
@@ -79,6 +81,8 @@ impl Worker {
         ).fetch_optional(pool).await?;
         let (outbox_ref, reference, target) = if let Some((reference, target)) = job {
             (reference.clone(), reference, target)
+        } else if scope == Scope::Members {
+            return Ok(());
         } else if let Some(job) = Self::claim_guest(pool).await? {
             job
         } else {

@@ -1,95 +1,41 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
-use crate::{routes::webhooks::apply_financial_webhook, state::AppState};
+use super::tokovoucher_dispatch;
+use crate::routes::webhooks::apply_financial_webhook;
 
-use super::{
-    provider::{dispatch_provider, top_up_vendor},
-    RecheckProduct,
-};
-
-pub(crate) async fn run(state: Arc<AppState>) {
-    let mut ticks = tokio::time::interval(Duration::from_millis(500));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        ticks.tick().await;
-        if let Err(error) = dispatch_one(&state).await {
-            tracing::warn!(%error, "Provider outbox database operation failed");
-        }
-    }
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Scope {
+    Members,
+    MembersAndGuests,
 }
 
-async fn dispatch_one(state: &AppState) -> Result<(), sqlx::Error> {
-    let job = sqlx::query_as::<_, (String, String, String, String, String, String)>(
-        "WITH next AS (
-            SELECT o.ref_id FROM provider_outbox o
-            JOIN financial_transactions t ON t.reference_id=o.ref_id
-            WHERE o.state='pending' AND t.status='pending'
-              AND o.payload->>'source' IN ('web','api')
-              AND (lower(o.payload->>'provider') LIKE '%digiflazz%' OR lower(o.payload->>'provider') LIKE '%tokovoucher%')
-            ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
-         )
-         UPDATE provider_outbox o SET state='sending',lease_generation=lease_generation+1
-         FROM next WHERE o.ref_id=next.ref_id
-         RETURNING o.ref_id,o.payload->>'provider',o.payload->>'productCode',
-                   coalesce(nullif(o.payload->>'sku',''),o.payload->>'productCode'),
-                   o.payload->>'target',o.payload->>'serverId'",
-    )
-    .fetch_optional(&state.pg_pool)
-    .await?;
-    let Some((reference, vendor_name, code, vendor_sku, target, server_id)) = job else {
-        return Ok(());
-    };
-    let provider = dispatch_provider(&vendor_name).expect("claim only selects supported providers");
-    let product = RecheckProduct {
-        code,
-        vendor_name,
-        vendor_sku,
-    };
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        top_up_vendor(state, &reference, &target, &server_id, &product),
-    )
-    .await;
-    let result = match result {
-        Ok(Ok(result)) if result.vendor_trx_id.as_deref() == Some(reference.as_str()) => {
-            Some(result)
-        }
-        _ => None,
-    };
-    if let Some(result) = &result {
-        match result.status.as_str() {
-            "success" | "failed" => {
-                let receipt =
-                    serde_json::json!({"ref_id":reference,"status":result.status,"sn":result.sn});
-                if apply_financial_webhook(
-                    &state.pg_pool,
-                    provider,
-                    &reference,
-                    &result.status,
-                    receipt.to_string().as_bytes(),
-                    "internal-dispatch",
-                    result.sn.as_deref(),
-                )
-                .await
-                .is_ok()
-                {
-                    return Ok(());
-                }
+// Embedded dispatch must never claim paid guest jobs or bypass dedicated price checks.
+pub(crate) fn start_members(pool: sqlx::PgPool) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    let digiflazz = (std::env::var_os("DIGIFLAZZ_USERNAME").is_some()
+        || std::env::var_os("DIGIFLAZZ_API_KEY").is_some())
+    .then(Digiflazz::from_env)
+    .transpose()?;
+    let toko = (std::env::var_os("TOKOVOUCHER_SETTLEMENT_MEMBER").is_some()
+        || std::env::var_os("TOKOVOUCHER_SETTLEMENT_SECRET").is_some())
+    .then(tokovoucher_dispatch::Worker::from_env)
+    .transpose()?;
+    anyhow::ensure!(
+        digiflazz.is_some() || toko.is_some(),
+        "Embedded dispatch requires dedicated provider credentials"
+    );
+    Ok(tokio::spawn(async move {
+        let dg = async {
+            if let Some(worker) = digiflazz {
+                worker.run(&pool, Scope::Members).await;
             }
-            "pending" => {
-                sqlx::query("UPDATE provider_outbox SET state='sent',provider_result='pending' WHERE ref_id=$1 AND state='sending'")
-                    .bind(&reference).execute(&state.pg_pool).await?;
-                return Ok(());
+        };
+        let tv = async {
+            if let Some(worker) = toko {
+                worker.run(&pool, Scope::Members).await;
             }
-            _ => {}
-        }
-    }
-    // Delivery might have reached the provider. Never re-submit automatically.
-    sqlx::query("UPDATE provider_outbox SET state='ambiguous' WHERE ref_id=$1 AND state='sending'")
-        .bind(&reference)
-        .execute(&state.pg_pool)
-        .await?;
-    Ok(())
+        };
+        tokio::join!(dg, tv);
+    }))
 }
 
 pub(crate) struct Digiflazz {
@@ -138,19 +84,19 @@ impl Digiflazz {
         })
     }
 
-    pub(crate) async fn run(&self, pool: &sqlx::PgPool) {
+    pub(crate) async fn run(&self, pool: &sqlx::PgPool, scope: Scope) {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracing::info!("Digiflazz wallet and paid guest dispatch ready");
         loop {
             ticks.tick().await;
-            if let Err(error) = self.dispatch_one(pool).await {
+            if let Err(error) = self.dispatch_one(pool, scope).await {
                 tracing::warn!(%error, "Digiflazz dispatch database operation failed");
             }
         }
     }
 
-    async fn dispatch_one(&self, pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    async fn dispatch_one(&self, pool: &sqlx::PgPool, scope: Scope) -> Result<(), sqlx::Error> {
         let job = sqlx::query_as::<_, (String, String, String, i64)>(
             "WITH next AS (
                 SELECT o.ref_id, p.cost_price::bigint AS cost
@@ -158,7 +104,10 @@ impl Digiflazz {
                 JOIN products p ON p.id=t.product_id
                 WHERE o.state='pending' AND t.kind='member' AND t.status='pending' AND NOT t.refunded
                   AND t.source='web' AND o.payload->>'source'='web'
+                  AND o.lease_generation=0 AND o.provider_result IS NULL AND p.code<>'chgs'
                   AND lower(trim(t.snapshot #>> '{product,vendorName}'))='digiflazz'
+                  AND lower(trim(o.payload->>'provider'))='digiflazz'
+                  AND p.code=o.payload->>'productCode' AND p.code=t.snapshot #>> '{product,code}'
                   AND p.status AND lower(trim(p.vendor_name))='digiflazz'
                   AND p.vendor_sku<>'' AND p.vendor_sku=o.payload->>'sku'
                   AND p.vendor_sku=t.snapshot #>> '{product,vendorSku}'
@@ -174,6 +123,8 @@ impl Digiflazz {
         let (outbox_ref, reference, sku, target, cap) =
             if let Some((reference, sku, target, cap)) = job {
                 (reference.clone(), reference, sku, target, cap)
+            } else if scope == Scope::Members {
+                return Ok(());
             } else if let Some(job) = Self::claim_guest(pool).await? {
                 job
             } else {
