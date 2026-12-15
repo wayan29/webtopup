@@ -49,7 +49,7 @@ pub(super) struct PreparedGuestCheckout {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum GuestCheckoutValidationError {
     InvalidTarget(&'static str),
-    UnsupportedProvider,
+    UnsupportedProvider(&'static str),
 }
 
 pub(super) fn prepare_guest_checkout_dispatch(
@@ -76,8 +76,18 @@ pub(super) fn prepare_guest_checkout_dispatch(
     )
     .map_err(GuestCheckoutValidationError::InvalidTarget)?;
     let provider = guest_checkout_provider(vendor, product_code, vendor_sku, server_id)
-        .ok_or(GuestCheckoutValidationError::UnsupportedProvider)?;
+        .ok_or_else(|| {
+            GuestCheckoutValidationError::UnsupportedProvider(unsupported_provider_message(vendor))
+        })?;
     Ok(PreparedGuestCheckout { target, provider })
+}
+
+pub(super) fn unsupported_provider_message(vendor: &str) -> &'static str {
+    match vendor.trim().to_ascii_lowercase().as_str() {
+        "digiflazz" => "Produk Digiflazz ini tidak tersedia untuk checkout guest",
+        "tokovoucher" => "Produk Toko Voucher ini tidak tersedia untuk checkout guest",
+        _ => "Vendor produk ini belum didukung untuk checkout guest",
+    }
 }
 
 pub(super) fn guest_checkout_provider(
@@ -482,7 +492,19 @@ mod provider_eligibility_tests {
                 "SKU",
                 "SKU"
             ),
-            Err(GuestCheckoutValidationError::UnsupportedProvider)
+            Err(GuestCheckoutValidationError::UnsupportedProvider(_))
         ));
+        assert_eq!(
+            unsupported_provider_message(" DIGIFLAZZ "),
+            "Produk Digiflazz ini tidak tersedia untuk checkout guest"
+        );
+        assert_eq!(
+            unsupported_provider_message("TokoVoucher"),
+            "Produk Toko Voucher ini tidak tersedia untuk checkout guest"
+        );
+        assert_eq!(
+            unsupported_provider_message("OtherVendor"),
+            "Vendor produk ini belum didukung untuk checkout guest"
+        );
     }
 }

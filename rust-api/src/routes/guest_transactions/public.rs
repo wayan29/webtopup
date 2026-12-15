@@ -203,11 +203,8 @@ pub async fn create_public(
         Err(GuestCheckoutValidationError::InvalidTarget(message)) => {
             return status_message(StatusCode::BAD_REQUEST, message);
         }
-        Err(GuestCheckoutValidationError::UnsupportedProvider) => {
-            return status_message(
-                StatusCode::FORBIDDEN,
-                "Produk ini belum didukung untuk checkout guest",
-            );
+        Err(GuestCheckoutValidationError::UnsupportedProvider(message)) => {
+            return status_message(StatusCode::FORBIDDEN, message);
         }
     };
     normalized.target = prepared.target;
