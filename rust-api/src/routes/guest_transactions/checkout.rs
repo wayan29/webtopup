@@ -21,6 +21,9 @@ pub(super) struct GuestProductRow {
     pub(super) validation: Value,
     pub(super) vendor_name: String,
     pub(super) vendor_sku: String,
+    pub(super) operator_validation_type: String,
+    pub(super) operator_user_id_type: String,
+    pub(super) operator_has_server_id: bool,
 }
 
 pub(super) struct GuestPaymentCategory {

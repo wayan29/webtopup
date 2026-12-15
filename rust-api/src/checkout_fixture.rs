@@ -230,6 +230,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0059_digiflazz_pricelist_sync.sql",
         include_str!("../migrations/0059_digiflazz_pricelist_sync.sql"),
     ),
+    (
+        "0060_guest_refund_transfer_proofs.sql",
+        include_str!("../migrations/0060_guest_refund_transfer_proofs.sql"),
+    ),
 ];
 
 pub struct Fixture {
@@ -527,4 +531,36 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 
 fn secret() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes::<32>())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::MIGRATIONS;
+
+    #[test]
+    fn checkout_fixture_migrations_match_checked_in_sql() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut checked_in = std::fs::read_dir(&directory)
+            .expect("migration directory should be readable")
+            .map(|entry| {
+                entry
+                    .expect("migration entry should be readable")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.ends_with(".sql"))
+            .collect::<Vec<_>>();
+        checked_in.sort();
+
+        let mut fixture = MIGRATIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        fixture.sort_unstable();
+        assert_eq!(fixture, checked_in);
+
+        for (name, sql) in MIGRATIONS {
+            let checked_in_sql = std::fs::read_to_string(directory.join(name))
+                .expect("fixture migration should exist on disk");
+            assert_eq!(*sql, checked_in_sql, "fixture migration differs: {name}");
+        }
+    }
 }
