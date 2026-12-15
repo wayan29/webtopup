@@ -5,8 +5,8 @@ Status: implemented and verified in a fixture-owned loopback `homepage_preview`;
 ## Recovery
 
 - During an earlier edit, `rust-api/src/homepage_preview.rs` was accidentally emptied. The exact prior file snapshot was recovered from the session change journal, restored, and the existing product, transaction, and new renderer tests passed.
-- `homepage_preview` DB guard is strict: only `webtopup_ci_identity_<32 lowercase hex>` is allowed. `webtopup_ci_dashboard` fails the guard.
-- A fixture-only startup mode was added. It requires explicit loopback PostgreSQL admin + Redis URLs, creates a unique disposable identity fixture, seeds synthetic catalog rows, then awaits exact DB/Redis cleanup on SIGINT/SIGTERM. It does not read `DATABASE_URL` in this mode.
+- `homepage_preview` does not accept `DATABASE_URL` or an existing database based on its name. Startup requires explicit fixture-admin PostgreSQL and Redis URLs; `CatalogFixture::create` validates both as loopback services and creates a fresh random database and Redis namespace owned by that process.
+- The preview seeds only synthetic catalog data into its owned database and scopes transaction-lookup rate-limit keys to its owned Redis namespace. It awaits cleanup of that exact database and namespace on shutdown; it never scans or cleans a shared namespace.
 
 ## Detail projection
 

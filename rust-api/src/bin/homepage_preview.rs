@@ -1,4 +1,5 @@
 use hmac::{Hmac, Mac};
+use rand::RngCore;
 use std::{collections::HashMap, env, net::SocketAddr};
 use webtopup_rust_api::services::product_description::sanitize_product_description;
 
@@ -9,7 +10,7 @@ use axum::{
     routing::get,
     Router,
 };
-use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool, Row};
+use sqlx::{PgPool, Row};
 use webtopup_rust_api::homepage_preview::{
     normalize_lookup_identity, render_article_detail, render_articles, render_flash_sales,
     render_homepage, render_operator_detail, render_operators, render_payment_categories,
@@ -26,54 +27,43 @@ const PAGE_SIZE: i64 = 20;
 #[derive(Clone)]
 struct PreviewState {
     pool: PgPool,
+    redis_url: String,
+    redis_namespace: String,
+    lookup_hash_key: [u8; 32],
     port: u16,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
     let port = env::var("HOMEPAGE_PREVIEW_PORT")
         .unwrap_or_else(|_| "19010".into())
         .parse::<u16>()?;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let admin = env::var("HOMEPAGE_FIXTURE_ADMIN_URL");
-    let fixture = if let Ok(admin) = admin {
-        Some(
-            webtopup_rust_api::identity_fixture::CatalogFixture::create(
-                &admin,
-                &env::var("HOMEPAGE_FIXTURE_REDIS_URL")?,
-            )
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(unix)]
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let (admin_url, redis_url) = fixture_urls_from_env(|key| env::var(key).ok())?;
+    let fixture =
+        webtopup_rust_api::identity_fixture::CatalogFixture::create(&admin_url, &redis_url)
             .await
             .map_err(|e| {
                 eprintln!("catalog fixture initialization failed: {e:#}");
                 e
-            })?,
-        )
-    } else {
-        None
-    };
-    let pool = if let Some(fixture) = fixture.as_ref() {
-        fixture.pool.clone()
-    } else {
-        let database_url = env::var("DATABASE_URL")?;
-        let pool = PgPoolOptions::new()
-            .max_connections(3)
-            .acquire_timeout(std::time::Duration::from_secs(3))
-            .connect(&database_url)
-            .await?;
-        let database: String = sqlx::query_scalar("SELECT current_database()")
-            .fetch_one(&pool)
-            .await?;
-        if !is_identity_fixture_database(&database) {
-            anyhow::bail!(
-                "preview refused database outside webtopup_ci_identity_<uuid> fixture namespace"
-            );
-        }
-        pool
-    };
-    if let Some(fixture) = fixture.as_ref() {
-        seed_catalog_fixture(&fixture.pool).await?;
+            })?;
+    let pool = fixture.pool.clone();
+    if let Err(error) = seed_catalog_fixture(&pool).await {
+        let cleanup = fixture.cleanup().await;
+        return match cleanup {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => {
+                Err(error.context(format!("catalog fixture cleanup failed: {cleanup_error:#}")))
+            }
+        };
     }
+    let mut lookup_hash_key = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut lookup_hash_key);
     let app = Router::new()
         .route("/", get(homepage))
         .route("/products", get(products))
@@ -94,13 +84,14 @@ async fn main() -> anyhow::Result<()> {
                 .post(check_transaction)
                 .layer(DefaultBodyLimit::max(4096)),
         )
-        .with_state(PreviewState { pool, port });
+        .with_state(PreviewState {
+            pool,
+            redis_url: fixture.redis_url.clone(),
+            redis_namespace: fixture.redis_namespace.clone(),
+            lookup_hash_key,
+            port,
+        });
 
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    #[cfg(unix)]
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let shutdown = async move {
         #[cfg(unix)]
         tokio::select! {_ = term.recv()=>{},_ = interrupt.recv()=>{}}
@@ -113,13 +104,9 @@ async fn main() -> anyhow::Result<()> {
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;
-    if let Some(fixture) = fixture {
-        let cleanup = fixture.cleanup().await;
-        result?;
-        cleanup?;
-    } else {
-        result?;
-    }
+    let cleanup = fixture.cleanup().await;
+    result?;
+    cleanup?;
     Ok(())
 }
 
@@ -149,14 +136,28 @@ async fn seed_catalog_fixture(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn is_identity_fixture_database(database: &str) -> bool {
-    let Some(suffix) = database.strip_prefix("webtopup_ci_identity_") else {
-        return false;
-    };
-    suffix.len() == 32
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+fn fixture_urls_from_env(
+    mut get: impl FnMut(&str) -> Option<String>,
+) -> anyhow::Result<(String, String)> {
+    require_fixture_urls(
+        get("HOMEPAGE_FIXTURE_ADMIN_URL"),
+        get("HOMEPAGE_FIXTURE_REDIS_URL"),
+    )
+}
+
+fn require_fixture_urls(
+    admin_url: Option<String>,
+    redis_url: Option<String>,
+) -> anyhow::Result<(String, String)> {
+    let admin_url = admin_url
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("HOMEPAGE_FIXTURE_ADMIN_URL is required; DATABASE_URL is never used")
+        })?;
+    let redis_url = redis_url
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("HOMEPAGE_FIXTURE_REDIS_URL is required"))?;
+    Ok((admin_url, redis_url))
 }
 
 async fn homepage(
@@ -696,7 +697,7 @@ async fn product_type_detail(
     html_response(render_product_type_detail(&detail))
 }
 fn not_found_type() -> Response {
-    let html="<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jenis produk tidak ditemukan</title></head><body><main><h1>Jenis produk tidak ditemukan</h1><p>Jenis produk tidak tersedia di katalog uji.</p><a href=\"/products\">Kembali ke katalog</a></main></body></html>";
+    let html = "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jenis produk tidak ditemukan</title></head><body><main><h1>Jenis produk tidak ditemukan</h1><p>Jenis produk tidak tersedia di katalog uji.</p><a href=\"/products\">Kembali ke katalog</a></main></body></html>";
     html_response_with_status(StatusCode::NOT_FOUND, html.into())
 }
 
@@ -746,11 +747,11 @@ async fn check_transaction(
         }
     };
 
-    let invoice_hash = match invoice_bucket_key(&invoice) {
+    let invoice_hash = match invoice_bucket_key(&state.lookup_hash_key, &invoice) {
         Ok(key) => key,
         Err(()) => return unavailable(),
     };
-    match check_lookup_rate_limit(&invoice_hash).await {
+    match check_lookup_rate_limit(&state.redis_url, &state.redis_namespace, &invoice_hash).await {
         Ok(None) => {}
         Ok(Some(retry_seconds)) => {
             let mut response =
@@ -789,8 +790,11 @@ async fn check_transaction(
     }
 }
 
-async fn check_lookup_rate_limit(invoice_hash: &str) -> Result<Option<u64>, ()> {
-    let redis_url = env::var("HOMEPAGE_PREVIEW_REDIS_URL").map_err(|_| ())?;
+async fn check_lookup_rate_limit(
+    redis_url: &str,
+    redis_namespace: &str,
+    invoice_hash: &str,
+) -> Result<Option<u64>, ()> {
     let client = redis::Client::open(redis_url).map_err(|_| ())?;
     let mut connection = client
         .get_multiplexed_async_connection()
@@ -828,8 +832,7 @@ return max_retry
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| ())?
         .as_millis() as u64;
-    let ip_key = "webtopup:rust-preview:guest-lookup:ip:127.0.0.1";
-    let invoice_key = format!("webtopup:rust-preview:guest-lookup:invoice:{invoice_hash}");
+    let (ip_key, invoice_key) = lookup_rate_limit_keys(redis_namespace, invoice_hash);
     let script = redis::Script::new(SCRIPT);
     let mut invocation = script.prepare_invoke();
     invocation
@@ -846,9 +849,15 @@ return max_retry
     Ok((retry > 0).then_some(retry))
 }
 
-fn invoice_bucket_key(invoice: &str) -> Result<String, ()> {
-    let secret = env::var("SESSION_TOKEN_HASH_SECRET").map_err(|_| ())?;
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| ())?;
+fn lookup_rate_limit_keys(redis_namespace: &str, invoice_hash: &str) -> (String, String) {
+    (
+        format!("{redis_namespace}homepage-preview:guest-lookup:ip:127.0.0.1"),
+        format!("{redis_namespace}homepage-preview:guest-lookup:invoice:{invoice_hash}"),
+    )
+}
+
+fn invoice_bucket_key(secret: &[u8], invoice: &str) -> Result<String, ()> {
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret).map_err(|_| ())?;
     mac.update(b"rust-preview/guest-lookup/invoice/v1\0");
     mac.update(invoice.as_bytes());
     Ok(mac
@@ -1214,6 +1223,64 @@ fn escape_like(value: &str) -> String {
 #[cfg(test)]
 mod preview_security_tests {
     use super::*;
+
+    fn preview_state(pool: &PgPool, port: u16) -> PreviewState {
+        PreviewState {
+            pool: pool.clone(),
+            redis_url: "redis://127.0.0.1:1/".into(),
+            redis_namespace: "webtopup:ci:identity:test:".into(),
+            lookup_hash_key: [0; 32],
+            port,
+        }
+    }
+
+    #[test]
+    fn homepage_preview_requires_explicit_fixture_connections() {
+        assert!(require_fixture_urls(None, None).is_err());
+        assert!(require_fixture_urls(Some("postgres://localhost/admin".into()), None).is_err());
+        assert!(require_fixture_urls(
+            Some("postgres://localhost/admin".into()),
+            Some("redis://localhost/".into())
+        )
+        .is_ok());
+        assert!(require_fixture_urls(None, Some("redis://localhost/".into())).is_err());
+    }
+
+    #[test]
+    fn database_url_is_never_consulted_as_a_preview_database() {
+        let mut values = std::collections::HashMap::from([
+            ("DATABASE_URL", "postgres://localhost/customer"),
+            ("HOMEPAGE_FIXTURE_REDIS_URL", "redis://localhost/"),
+        ]);
+        let result = fixture_urls_from_env(|key| values.remove(key).map(str::to_owned));
+        assert!(result.is_err());
+        assert!(values.contains_key("DATABASE_URL"));
+
+        let mut values = std::collections::HashMap::from([
+            ("DATABASE_URL", "postgres://localhost/customer"),
+            ("HOMEPAGE_FIXTURE_ADMIN_URL", "postgres://localhost/admin"),
+            ("HOMEPAGE_FIXTURE_REDIS_URL", "redis://localhost/"),
+        ]);
+        let result = fixture_urls_from_env(|key| values.remove(key).map(str::to_owned));
+        assert!(result.is_ok());
+        assert!(values.contains_key("DATABASE_URL"));
+    }
+
+    #[test]
+    fn preview_lookup_rate_limit_keys_are_scoped_to_fixture_namespace() {
+        let first = lookup_rate_limit_keys("webtopup:ci:identity:first:", "invoice-hash");
+        let second = lookup_rate_limit_keys("webtopup:ci:identity:second:", "invoice-hash");
+        assert!(first.0.starts_with("webtopup:ci:identity:first:"));
+        assert!(first.1.starts_with("webtopup:ci:identity:first:"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn lookup_hash_uses_the_per_run_secret() {
+        let first = invoice_bucket_key(&[1; 32], "INV123").unwrap();
+        let second = invoice_bucket_key(&[2; 32], "INV123").unwrap();
+        assert_ne!(first, second);
+    }
 
     #[test]
     fn lookup_only_accepts_the_exact_local_preview_origin() {
@@ -1616,68 +1683,27 @@ mod preview_security_tests {
     }
 
     async fn reward_detail_from_pool(pool: &PgPool, id: &str) -> Response {
-        reward_detail(
-            State(PreviewState {
-                pool: pool.clone(),
-                port: 19010,
-            }),
-            Path(id.to_owned()),
-        )
-        .await
+        reward_detail(State(preview_state(pool, 19010)), Path(id.to_owned())).await
     }
     async fn operator_detail_from_pool(pool: &PgPool, slug: &str) -> Response {
         operator_detail(
-            State(PreviewState {
-                pool: pool.clone(),
-                port: 19010,
-            }),
+            State(preview_state(pool, 19010)),
             Path(slug.to_owned()),
             Query(HashMap::new()),
         )
         .await
     }
     async fn operators_from_pool(pool: &PgPool, query: &HashMap<String, String>) -> Response {
-        operators(
-            State(PreviewState {
-                pool: pool.clone(),
-                port: 19010,
-            }),
-            Query(query.clone()),
-        )
-        .await
+        operators(State(preview_state(pool, 19010)), Query(query.clone())).await
     }
     async fn product_type_detail_from_pool(pool: &PgPool, identifier: &str) -> Response {
         product_type_detail(
-            State(PreviewState {
-                pool: pool.clone(),
-                port: 19010,
-            }),
+            State(preview_state(pool, 19010)),
             Path(identifier.to_owned()),
         )
         .await
     }
     async fn article_detail_from_pool(pool: &PgPool, slug: &str) -> Response {
-        article_detail(
-            State(PreviewState {
-                pool: pool.clone(),
-                port: 19010,
-            }),
-            Path(slug.to_owned()),
-        )
-        .await
-    }
-
-    #[test]
-    fn preview_database_guard_rejects_shared_candidate_and_accepts_identity_fixture_only() {
-        assert!(!is_identity_fixture_database("webtopup_ci_dashboard"));
-        assert!(!is_identity_fixture_database("webtopup_ci_candidate"));
-        assert!(!is_identity_fixture_database("webtopup_pg_dev"));
-        assert!(!is_identity_fixture_database("webtopup_ci_identity_short"));
-        assert!(!is_identity_fixture_database(
-            "webtopup_ci_identity_0123456789abcdef0123456789ABCDEf"
-        ));
-        assert!(is_identity_fixture_database(
-            "webtopup_ci_identity_0123456789abcdef0123456789abcdef"
-        ));
+        article_detail(State(preview_state(pool, 19010)), Path(slug.to_owned())).await
     }
 }
