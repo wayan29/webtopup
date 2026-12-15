@@ -41,6 +41,73 @@ pub(super) struct GuestPaymentMethod {
     pub(super) category_id: Option<Uuid>,
 }
 
+pub(super) struct PreparedGuestCheckout {
+    pub(super) target: String,
+    pub(super) provider: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum GuestCheckoutValidationError {
+    InvalidTarget(&'static str),
+    UnsupportedProvider(&'static str),
+}
+
+pub(super) fn prepare_guest_checkout_dispatch(
+    target: &str,
+    validation: &Value,
+    operator_validation_type: &str,
+    operator_user_id_type: &str,
+    operator_has_server_id: bool,
+    server_id: &str,
+    vendor: &str,
+    product_code: &str,
+    vendor_sku: &str,
+) -> Result<PreparedGuestCheckout, GuestCheckoutValidationError> {
+    let rules = crate::routes::checkout_validation::OperatorInputRules {
+        validation_type: operator_validation_type,
+        user_id_type: operator_user_id_type,
+        has_server_id: operator_has_server_id,
+    };
+    let target = crate::routes::checkout_validation::validate_checkout_target(
+        target,
+        validation,
+        Some(&rules),
+        server_id,
+    )
+    .map_err(GuestCheckoutValidationError::InvalidTarget)?;
+    let provider = guest_checkout_provider(vendor, product_code, vendor_sku, server_id)
+        .ok_or_else(|| {
+            GuestCheckoutValidationError::UnsupportedProvider(unsupported_provider_message(vendor))
+        })?;
+    Ok(PreparedGuestCheckout { target, provider })
+}
+
+pub(super) fn unsupported_provider_message(vendor: &str) -> &'static str {
+    match vendor.trim().to_ascii_lowercase().as_str() {
+        "digiflazz" => "Produk Digiflazz ini tidak tersedia untuk checkout guest",
+        "tokovoucher" => "Produk Toko Voucher ini tidak tersedia untuk checkout guest",
+        _ => "Vendor produk ini belum didukung untuk checkout guest",
+    }
+}
+
+pub(super) fn guest_checkout_provider(
+    vendor: &str,
+    product_code: &str,
+    vendor_sku: &str,
+    server_id: &str,
+) -> Option<&'static str> {
+    if !server_id.is_empty() || vendor_sku != product_code {
+        return None;
+    }
+    match vendor.trim().to_ascii_lowercase().as_str() {
+        "digiflazz" if matches!(product_code, "s100" | "s120" | "s14" | "chgs") => {
+            Some("digiflazz")
+        }
+        "tokovoucher" if product_code == "CEKFF" => Some("tokovoucher"),
+        _ => None,
+    }
+}
+
 pub(super) async fn active_maintenance_message(pool: &sqlx::PgPool) -> Option<String> {
     let enabled: bool = sqlx::query_scalar("SELECT COALESCE((value #>> '{}')::boolean,false) FROM site_settings WHERE key='maintenanceMode'")
         .fetch_optional(pool).await.ok().flatten().unwrap_or(false);
@@ -311,5 +378,133 @@ fn time_to_minutes(value: &str) -> Option<i64> {
         Some(hour * 60 + minute)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod provider_eligibility_tests {
+    use super::*;
+
+    #[test]
+    fn guest_provider_policy_accepts_only_dispatchable_vendor_product_pairs() {
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "s100", "s100", ""),
+            Some("digiflazz")
+        );
+        assert_eq!(
+            guest_checkout_provider("DIGIFLAZZ", "s100", "s100", ""),
+            Some("digiflazz")
+        );
+        assert_eq!(
+            guest_checkout_provider("Legacy Digiflazz", "s100", "s100", ""),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "s120", "s120", ""),
+            Some("digiflazz")
+        );
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "s14", "s14", ""),
+            Some("digiflazz")
+        );
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "chgs", "chgs", ""),
+            Some("digiflazz")
+        );
+        assert_eq!(
+            guest_checkout_provider("TokoVoucher", "CEKFF", "CEKFF", ""),
+            Some("tokovoucher")
+        );
+        assert_eq!(
+            guest_checkout_provider("OtherVendor", "SKU1", "SKU1", ""),
+            None
+        );
+        assert_eq!(guest_checkout_provider("", "SKU1", "SKU1", ""), None);
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "s100", "OTHER", ""),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "OTHER", "OTHER", ""),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("TokoVoucher", "CEKFF", "OTHER", ""),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("TokoVoucher", "CEKFF", "CEKFF", "zone-1"),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("Digiflazz", "s100", "s100", "zone-1"),
+            None
+        );
+        assert_eq!(
+            guest_checkout_provider("digiflazz", "s100", "s100", ""),
+            Some("digiflazz")
+        );
+    }
+
+    #[test]
+    fn validated_phone_target_returns_the_provider_canonical_value() {
+        let rules = crate::routes::checkout_validation::OperatorInputRules {
+            validation_type: "operator",
+            user_id_type: "number",
+            has_server_id: false,
+        };
+        let canonical = crate::routes::checkout_validation::validate_checkout_target(
+            "+62 (812) 3456-7890",
+            &serde_json::json!({}),
+            Some(&rules),
+            "",
+        )
+        .expect("valid Indonesian mobile number");
+        assert_eq!(canonical, "081234567890");
+    }
+
+    #[test]
+    fn guest_checkout_preparation_returns_canonical_target_and_dispatch_provider_together() {
+        let prepared = prepare_guest_checkout_dispatch(
+            "+62 (812) 3456-7890",
+            &serde_json::json!({}),
+            "operator",
+            "number",
+            false,
+            "",
+            "Digiflazz",
+            "s100",
+            "s100",
+        )
+        .expect("dispatchable checkout input");
+        assert_eq!(prepared.target, "081234567890");
+        assert_eq!(prepared.provider, "digiflazz");
+
+        assert!(matches!(
+            prepare_guest_checkout_dispatch(
+                "081234567890",
+                &serde_json::json!({}),
+                "operator",
+                "number",
+                false,
+                "",
+                "OtherVendor",
+                "SKU",
+                "SKU"
+            ),
+            Err(GuestCheckoutValidationError::UnsupportedProvider(_))
+        ));
+        assert_eq!(
+            unsupported_provider_message(" DIGIFLAZZ "),
+            "Produk Digiflazz ini tidak tersedia untuk checkout guest"
+        );
+        assert_eq!(
+            unsupported_provider_message("TokoVoucher"),
+            "Produk Toko Voucher ini tidak tersedia untuk checkout guest"
+        );
+        assert_eq!(
+            unsupported_provider_message("OtherVendor"),
+            "Vendor produk ini belum didukung untuk checkout guest"
+        );
     }
 }
