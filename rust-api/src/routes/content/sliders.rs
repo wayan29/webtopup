@@ -92,10 +92,139 @@ pub async fn sliders_public(headers: HeaderMap, State(state): State<Arc<AppState
         .into_response()
 }
 
-pub async fn sliders_update_sort_order() -> Response {
-    (StatusCode::METHOD_NOT_ALLOWED, Json(json!({"message": "Urutan slider lama tidak tersedia", "error": {"code": "SLIDER_LEGACY_REORDER_DISABLED", "message": "Urutan slider lama tidak tersedia"}}))).into_response()
+pub async fn sliders_update_sort_order(
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageSettings").await {
+        return response;
+    }
+    legacy_reorder_disabled_response()
 }
 
-pub async fn slider_delete() -> Response {
-    (StatusCode::METHOD_NOT_ALLOWED, Json(json!({"message": "Penghapusan slider langsung tidak tersedia; gunakan arsip", "error": {"code": "SLIDER_DELETE_DISABLED", "message": "Penghapusan slider langsung tidak tersedia; gunakan arsip"}}))).into_response()
+fn legacy_reorder_disabled_response() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(json!({
+            "message": "Urutan slider lama tidak tersedia",
+            "error": {
+                "code": "SLIDER_LEGACY_REORDER_DISABLED",
+                "message": "Urutan slider lama tidak tersedia"
+            }
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod legacy_reorder_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_reorder_preserves_response_and_requires_proxy_staff_auth() {
+        let state = crate::security::test_app_state_with_proxy_secret(
+            "legacy-slider-reorder-rust-secret-for-test",
+        );
+
+        let response = sliders_update_sort_order(HeaderMap::new(), State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-api-v2-proxy-secret",
+            "legacy-slider-reorder-rust-secret-for-test"
+                .parse()
+                .unwrap(),
+        );
+        let response = sliders_update_sort_order(headers.clone(), State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer invalid-test-token".parse().unwrap(),
+        );
+        let response = sliders_update_sort_order(headers, State(state)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn legacy_reorder_disabled_response_keeps_405_contract() {
+        let response = legacy_reorder_disabled_response();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({
+                "message": "Urutan slider lama tidak tersedia",
+                "error": {
+                    "code": "SLIDER_LEGACY_REORDER_DISABLED",
+                    "message": "Urutan slider lama tidak tersedia"
+                }
+            })
+        );
+    }
+}
+
+pub async fn slider_delete(headers: HeaderMap, State(state): State<Arc<AppState>>) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageSettings").await {
+        return response;
+    }
+    slider_hard_delete_disabled_response()
+}
+
+fn slider_hard_delete_disabled_response() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(json!({
+            "message": "Penghapusan permanen slider tidak tersedia",
+            "error": {
+                "code": "SLIDER_HARD_DELETE_DISABLED",
+                "message": "Penghapusan permanen slider tidak tersedia"
+            }
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod hard_delete_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hard_delete_requires_proxy_and_staff_authorization() {
+        let state = crate::security::test_app_state_with_proxy_secret(
+            "slider-hard-delete-rust-secret-for-test",
+        );
+        let untrusted = slider_delete(HeaderMap::new(), State(state.clone())).await;
+        assert_eq!(untrusted.status(), StatusCode::FORBIDDEN);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-api-v2-proxy-secret",
+            "slider-hard-delete-rust-secret-for-test".parse().unwrap(),
+        );
+        let anonymous = slider_delete(headers, State(state)).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn hard_delete_preserves_405_response_contract() {
+        let response = slider_hard_delete_disabled_response();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({
+                "message": "Penghapusan permanen slider tidak tersedia",
+                "error": {
+                    "code": "SLIDER_HARD_DELETE_DISABLED",
+                    "message": "Penghapusan permanen slider tidak tersedia"
+                }
+            })
+        );
+    }
 }

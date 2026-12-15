@@ -40,7 +40,6 @@ import {
 } from '../utils/sessionConfig';
 import { authCookieDisposition } from '../utils/authErrors';
 import { getRequestClientIp } from '../utils/requestIp';
-import qrcode from 'qrcode';
 
 type UploadFolder = 'icons' | 'covers' | 'popups' | 'instructions';
 type UploadPermission = 'manageProducts' | 'managePayment' | 'manageSettings';
@@ -94,6 +93,7 @@ export type ApiV2ProxyRouteOptions = {
     publicSettingsCacheRef?: { current: PublicSettingsCacheEntry | null };
     resetPublicSettingsCache?: () => void;
     getPublicSettingsCacheSnapshot?: () => PublicSettingsCacheEntry | null;
+    authRateLimit?: typeof authRateLimit;
 };
 
 type ResolvedApiV2ProxyDeps = {
@@ -148,6 +148,8 @@ const UNTRUSTED_UPSTREAM_HEADER_NAMES = new Set([
     SLIDER_CONTRACT_VERSION_HEADER,
     SLIDER_CONTRACT_TIMESTAMP_HEADER,
     SLIDER_CONTRACT_ASSERTION_HEADER,
+    'x-webtopup-refresh-cookie-present',
+    'x-webtopup-recovery-cookie-present',
 ]);
 
 const isWbtopupUserHeader = (name: string) => name.toLowerCase().startsWith('x-webtopup-user-');
@@ -453,14 +455,6 @@ export const credentialResponseRequiresCookies = (payload: Record<string, unknow
     return !exactChallenge && !exactDeviceSelection;
 };
 
-/** Cookie presence is only a bootstrap hint, never proof of an authenticated session. */
-export const sessionPresence = async (request: FastifyRequest, reply: FastifyReply) => {
-    reply.header('Cache-Control', 'no-store');
-    if (request.headers['sec-fetch-site'] === 'cross-site') {
-        return reply.status(403).send({ message: 'Forbidden origin' });
-    }
-    return reply.send({ hasSession: Boolean(request.cookies?.[REFRESH_COOKIE] && request.cookies?.[RECOVERY_COOKIE]) });
-};
 
 export const requireRefreshCookies = async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.cookies?.[REFRESH_COOKIE] && request.cookies?.[RECOVERY_COOKIE]) return;
@@ -674,6 +668,7 @@ const resolveApiV2ProxyDeps = (
 export default async function apiV2ProxyRoutes(app: FastifyInstance, opts?: ApiV2ProxyRouteOptions) {
     const proxySecret = getRequiredApiV2ProxySecret();
     const publicSettingsCacheRef = opts?.publicSettingsCacheRef ?? { current: null as PublicSettingsCacheEntry | null };
+    const routeAuthRateLimit = opts?.authRateLimit ?? authRateLimit;
     const deps = resolveApiV2ProxyDeps(opts, publicSettingsCacheRef);
 
     const proxyRequest = async (request: AuthRequest, reply: FastifyReply) => {
@@ -1028,15 +1023,8 @@ export default async function apiV2ProxyRoutes(app: FastifyInstance, opts?: ApiV
     };
 
     const proxyStepUp = async (request: AuthRequest, reply: FastifyReply) => {
-        // Issue a five-minute action-group grant. Grant token returns only in the memory
-        // response body — never cookies, Set-Cookie, or durable storage. Do not log secrets.
+        // Rust validates actionGroup and issues the short-lived grant; Node only forwards.
         const body = (request.body ?? {}) as { password?: unknown; otp?: unknown; actionGroup?: unknown };
-        const actionGroup = typeof body.actionGroup === 'string' ? body.actionGroup.trim() : '';
-        if (!actionGroup) {
-            return reply.status(400).send({
-                error: { code: 'AUTH_STEP_UP_REQUIRED', message: 'Kelompok aksi tidak valid' },
-            });
-        }
         let proxySecret: string;
         try {
             proxySecret = getRequiredApiV2ProxySecret();
@@ -1059,7 +1047,7 @@ export default async function apiV2ProxyRoutes(app: FastifyInstance, opts?: ApiV
                         body: JSON.stringify({
                             password: body.password,
                             otp: body.otp,
-                            actionGroup,
+                            actionGroup: body.actionGroup,
                         }),
                         redirect: 'manual',
                     });
@@ -1071,10 +1059,6 @@ export default async function apiV2ProxyRoutes(app: FastifyInstance, opts?: ApiV
                 payload = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
             } catch {
                 payload = { message: 'Invalid upstream response' };
-            }
-            // Never persist grant; never set cookies from this endpoint.
-            if (typeof payload.grantToken === 'string') {
-                // Secrecy: do not log grantToken / password / otp.
             }
             return reply.status(upstreamResponse.status).send(payload);
         } catch (error) {
@@ -1360,10 +1344,41 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
             return reply.status(502).send({ message: 'API v2 upstream unavailable' });
         }
     };
+    const proxySessionPresence = async (request: AuthRequest, reply: FastifyReply) => {
+        reply.header('Cache-Control', 'no-store');
+        if (request.headers['sec-fetch-site'] === 'cross-site') {
+            return reply.status(403).send({ message: 'Forbidden origin' });
+        }
+
+        const upstreamUrl = `${getApiV2UpstreamUrl()}/v2/auth/session-presence`;
+        try {
+            const { result: upstreamResponse, responseTraceId } = await runWithProxySpan(
+                deps,
+                request,
+                reply,
+                upstreamUrl,
+                async (gatewayCorrelationId) => {
+                    const headers = forwardHeadersWithTrace(request, proxySecret, gatewayCorrelationId);
+                    if (request.cookies?.[REFRESH_COOKIE]) {
+                        headers.set('x-webtopup-refresh-cookie-present', '1');
+                    }
+                    if (request.cookies?.[RECOVERY_COOKIE]) {
+                        headers.set('x-webtopup-recovery-cookie-present', '1');
+                    }
+                    return fetch(upstreamUrl, { method: 'GET', headers, redirect: 'manual' });
+                },
+            );
+            return sendUpstreamResponse(upstreamResponse, reply, responseTraceId);
+        } catch (error) {
+            request.log.error({ error, upstreamUrl }, 'API v2 session presence upstream request failed');
+            return reply.status(502).send({ message: 'API v2 upstream unavailable' });
+        }
+    };
+
 
     app.get('/health', proxyRequest);
     app.get('/ping', proxyRequest);
-    app.get('/auth/session-presence', sessionPresence);
+    app.get('/auth/session-presence', proxySessionPresence);
     app.post(
         '/auth/member/login',
         { preHandler: [requireTrustedAuthRequest, requireAuthPayload, authRateLimit] },
@@ -1395,51 +1410,7 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.post('/auth/sessions/revoke-all', { preHandler: [requireTrustedAuthMutation, authRateLimit, authenticate, requireStepUp('security.sessions_all')] }, proxyCurrentSessionLogout);
     app.get('/auth/me', { preHandler: [authenticate] }, proxyRequest);
     app.get('/auth/2fa/status', { preHandler: [authenticate] }, proxyRequest);
-    /**
-     * API v2 returns `otpauthUrl` but hardcodes `qrCodeDataUrl` to null, while the admin UI
-     * renders that field straight into an <img src>. Derive the image here from the upstream
-     * otpauth URL so enrollment does not depend on reading the manual secret. The shared
-     * secret is never logged and the upstream payload is otherwise passed through untouched.
-     */
-    const proxyTwoFactorSetup = async (request: AuthRequest, reply: FastifyReply) => {
-        const upstreamUrl = `${getApiV2UpstreamUrl()}${toUpstreamPath(request.url)}`;
-        try {
-            const { result: upstreamResponse, responseTraceId } = await runWithProxySpan(
-                deps,
-                request,
-                reply,
-                upstreamUrl,
-                async (gatewayCorrelationId) => fetch(upstreamUrl, {
-                    method: request.method,
-                    headers: prepareRewrittenJsonHeaders(forwardHeadersWithTrace(request, proxySecret, gatewayCorrelationId)),
-                    body: toProxyBody(request),
-                    redirect: 'manual',
-                })
-            );
-            const contentType = upstreamResponse.headers.get('content-type') || '';
-            if (!upstreamResponse.ok || !contentType.toLowerCase().startsWith('application/json')) {
-                return sendUpstreamResponse(upstreamResponse, reply, responseTraceId);
-            }
-            applyFilteredUpstreamHeadersToReply(filterUpstreamResponseHeaders(upstreamResponse), reply);
-            reply.header(TRACE_RESPONSE_HEADER, responseTraceId);
-            const payload = await upstreamResponse.json() as Record<string, unknown>;
-            const otpauthUrl = payload.otpauthUrl;
-            if (typeof payload.qrCodeDataUrl !== 'string' && typeof otpauthUrl === 'string' && otpauthUrl.startsWith('otpauth://')) {
-                try {
-                    payload.qrCodeDataUrl = await qrcode.toDataURL(otpauthUrl);
-                } catch (error) {
-                    // Never fail enrollment on rendering: the manual secret path still works.
-                    request.log.error({ error }, 'API v2 2FA setup QR rendering failed');
-                }
-            }
-            reply.type('application/json');
-            return reply.status(upstreamResponse.status).send(JSON.stringify(payload));
-        } catch (error) {
-            request.log.error({ error, upstreamUrl }, 'API v2 2FA setup upstream request failed');
-            return reply.status(502).send({ message: 'API v2 upstream unavailable' });
-        }
-    };
-    app.post('/auth/2fa/setup', { preHandler: [authRateLimit, authenticate] }, proxyTwoFactorSetup);
+    app.post('/auth/2fa/setup', { preHandler: [routeAuthRateLimit, authenticate] }, proxyRequest);
     app.post('/auth/2fa/confirm', { preHandler: [requireTrustedAuthMutation, authRateLimit, authenticate] }, proxySecurityChangeCredentialRequest);
     app.post('/auth/2fa/disable', { preHandler: [requireTrustedAuthMutation, authRateLimit, authenticate] }, proxySecurityChangeCredentialRequest);
     app.post('/auth/sessions/revoke', { preHandler: [authRateLimit, authenticate] }, async (request, reply) => {
@@ -1497,6 +1468,7 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.get('/guest-transactions', { preHandler: [authenticate, hasPermission('viewTransactions')] }, proxyRequest);
     app.post('/guest-transactions', { preHandler: [requireCriticalIdempotencyKey, guestTransactionRateLimit] }, proxyRequest);
     app.post('/guest-transactions/:id/confirm', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
+    app.post('/guest-transactions/:id/refund', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('finance.refund'), adminFinancialMutationRateLimit] }, proxyRequest);
     app.post('/guest-transactions/:id/cancel', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
     app.put('/guest-transactions/:id/status', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
     app.get('/leaderboard', proxyRequest);
@@ -1585,26 +1557,16 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
         ],
     }, proxyRequest);
     app.get('/settings/admin/:key', { preHandler: [authenticate, hasPermission('manageSettings')] }, proxyRequest);
-    app.put('/settings/admin/:key', {
-        preHandler: [authenticate, hasPermission('manageSettings')],
-    }, async (_request, reply) => {
-        return reply.status(405).send({
-            message: 'Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi',
-            error: {
-                code: 'SETTINGS_SINGLE_MUTATION_DISABLED',
-                message: 'Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi',
-            },
-        });
-    });
+    app.put('/settings/admin/:key', { preHandler: [authenticate, hasPermission('manageSettings')] }, proxyRequest);
     app.get('/sliders/admin/all', { preHandler: [authenticate, hasPermission('manageSettings')] }, (request, reply) => proxySliderAdminReadRequest(request, reply, '/v2/sliders/admin/all'));
     app.get('/sliders/admin/archived', { preHandler: [authenticate, hasPermission('manageSettings')] }, (request, reply) => proxySliderAdminReadRequest(request, reply, '/v2/sliders/admin/archived'));
     app.post('/sliders/admin/create', { bodyLimit: 64 * 1024, preHandler: [authenticate, hasPermission('manageSettings'), requireSliderIdempotencyKey, acceptOptionalStepUp('settings.sensitive')] }, proxyRequest);
     app.post('/sliders/admin/:id/archive', { bodyLimit: 64 * 1024, preHandler: [authenticate, hasPermission('manageSettings'), requireSliderIdempotencyKey, acceptOptionalStepUp('settings.sensitive')] }, proxyRequest);
     app.post('/sliders/admin/:id/restore', { bodyLimit: 64 * 1024, preHandler: [authenticate, hasPermission('manageSettings'), requireSliderIdempotencyKey, acceptOptionalStepUp('settings.sensitive')] }, proxyRequest);
-    app.put('/sliders/admin/sort-order', { preHandler: [authenticate, hasPermission('manageSettings')] }, async (_request, reply) => reply.status(405).send({ message: 'Urutan slider lama tidak tersedia', error: { code: 'SLIDER_LEGACY_REORDER_DISABLED', message: 'Urutan slider lama tidak tersedia' } }));
+    app.put('/sliders/admin/sort-order', { preHandler: [authenticate, hasPermission('manageSettings')] }, proxyRequest);
     app.put('/sliders/admin/reorder', { bodyLimit: 64 * 1024, preHandler: [authenticate, hasPermission('manageSettings'), requireSliderIdempotencyKey, acceptOptionalStepUp('settings.sensitive')] }, proxyRequest);
     app.put('/sliders/admin/:id', { bodyLimit: 64 * 1024, preHandler: [authenticate, hasPermission('manageSettings'), requireSliderIdempotencyKey, acceptOptionalStepUp('settings.sensitive')] }, proxyRequest);
-    app.delete('/sliders/admin/:id', { preHandler: [authenticate, hasPermission('manageSettings')] }, async (_request, reply) => reply.status(405).send({ message: 'Penghapusan permanen slider tidak tersedia', error: { code: 'SLIDER_HARD_DELETE_DISABLED', message: 'Penghapusan permanen slider tidak tersedia' } }));
+    app.delete('/sliders/admin/:id', { preHandler: [authenticate, hasPermission('manageSettings')] }, proxyRequest);
     app.all('/transactions/manual', { preHandler: [authenticate, hasPermission('processManualTransaction')] }, proxyRequest);
     app.post('/transactions/:id/refund', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('finance.refund'), requireCriticalIdempotencyKey] }, proxyRequest);
     app.post('/transactions/:id/recheck', { preHandler: [authenticate, hasPermission('processManualTransaction')] }, proxyRequest);

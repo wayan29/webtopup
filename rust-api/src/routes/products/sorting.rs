@@ -42,7 +42,7 @@ pub async fn admin_sorting(
         );
     };
     let sql = format!(
-        "{} WHERE {column}=$1 ORDER BY sort_order,created_at,id",
+        "{} WHERE p.{column}=$1 ORDER BY p.sort_order,p.created_at,p.id",
         super::mappers::PRODUCT_SELECT
     );
     match sqlx::query(&sql).bind(id).fetch_all(&state.pg_pool).await {

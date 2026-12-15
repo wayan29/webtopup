@@ -155,6 +155,13 @@ async function main() {
     const setupResponse = await fetch(`${origin}/v2/auth/2fa/setup`, { method: 'POST', headers: authHeaders });
     assert.equal(setupResponse.status, 200, `2FA setup status=${setupResponse.status}`);
     const setup = await setupResponse.json();
+    const qrPrefix = 'data:image/png;base64,';
+    assert.ok(typeof setup.qrCodeDataUrl === 'string' && setup.qrCodeDataUrl.startsWith(qrPrefix),
+      '2FA setup must return a PNG QR data URL');
+    const qrPng = Buffer.from(setup.qrCodeDataUrl.slice(qrPrefix.length), 'base64');
+    assert.deepEqual(qrPng.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    assert.equal(qrPng.readUInt32BE(16), qrPng.readUInt32BE(20), '2FA QR must be square');
+    assert.ok(qrPng.readUInt32BE(16) >= 220, '2FA QR must meet the admin display size');
     const seed = base32Decode(setup.secret);
     assert.ok(setup.otpauthUrl.startsWith('otpauth://totp/'));
     const stored = await db.query('SELECT two_factor_pending_secret FROM users WHERE normalized_email=$1', [email]);
@@ -229,14 +236,56 @@ async function main() {
       authorization: `Bearer ${authenticated.accessToken}`,
       'x-webtopup-session-id': authenticated.session.sessionId,
     };
-    const stepUpCode = await nextOtpCode(db, email, seed);
-    const stepUpResponse = await fetch(`${origin}/v2/auth/step-up`, {
+    const blankActionGroups = [undefined, null, 42, [], {}, '', ' \t '];
+    for (const actionGroup of blankActionGroups) {
+      const payload = { password, otp: '000000' };
+      if (actionGroup !== undefined) payload.actionGroup = actionGroup;
+      const response = await fetch(`${origin}/v2/auth/step-up`, {
+        method: 'POST',
+        headers: currentSessionHeaders,
+        body: JSON.stringify(payload),
+      });
+      const body = await response.json();
+      assert.equal(response.status, 400);
+      assert.equal(body.error?.code, 'AUTH_STEP_UP_REQUIRED');
+      assert.equal(body.error?.message, 'Kelompok aksi tidak valid');
+    }
+    const unknownGroup = await fetch(`${origin}/v2/auth/step-up`, {
       method: 'POST',
       headers: currentSessionHeaders,
-      body: JSON.stringify({ password, otp: stepUpCode, actionGroup: 'team.manage_privileged' }),
+      body: JSON.stringify({ password, otp: '000000', actionGroup: ' unknown-group ' }),
+    });
+    assert.equal(unknownGroup.status, 400);
+    assert.equal((await unknownGroup.json()).error?.code, 'AUTH_STEP_UP_INVALID');
+
+    const failedPasswordCode = await nextOtpCode(db, email, seed);
+    const wrongPassword = await fetch(`${origin}/v2/auth/step-up`, {
+      method: 'POST',
+      headers: currentSessionHeaders,
+      body: JSON.stringify({ password: `${password}-wrong`, otp: failedPasswordCode, actionGroup: 'team.manage_privileged' }),
+    });
+    assert.equal(wrongPassword.status, 401);
+    assert.equal((await wrongPassword.json()).error?.code, 'REAUTH_PASSWORD_INVALID');
+
+    const wrongOtp = await fetch(`${origin}/v2/auth/step-up`, {
+      method: 'POST',
+      headers: currentSessionHeaders,
+      body: JSON.stringify({ password, otp: totp(seed, Math.floor(Date.now() / 30_000) + 100), actionGroup: 'team.manage_privileged' }),
+    });
+    assert.equal(wrongOtp.status, 401);
+    assert.equal((await wrongOtp.json()).error?.code, 'REAUTH_OTP_INVALID');
+
+    const stepUpCode = await nextOtpCode(db, email, seed);
+    const stepUpResponse = await fetch(`${origin}/v2/auth/step-up`, {
+      method: 'POST', headers: currentSessionHeaders,
+      body: JSON.stringify({ password, otp: stepUpCode, actionGroup: ' team.manage_privileged ' }),
     });
     assert.equal(stepUpResponse.status, 200, `step-up status=${stepUpResponse.status}`);
-    assert.equal((await stepUpResponse.json()).actionGroup, 'team.manage_privileged');
+    const stepUpGrant = await stepUpResponse.json();
+    assert.equal(stepUpGrant.actionGroup, 'team.manage_privileged');
+    assert.equal(typeof stepUpGrant.stepUpToken, 'string');
+    assert.ok(stepUpGrant.stepUpToken.length > 0);
+    assert.equal(typeof stepUpGrant.expiresAt, 'number');
     const logoutAllCode = await nextOtpCode(db, email, seed);
     const logoutAllStepUp = await fetch(`${origin}/v2/auth/step-up`, {
       method: 'POST',
@@ -306,9 +355,9 @@ async function main() {
       encryptedPendingAndActiveSeeds: 'passed',
       wrongOtpRejected: 'passed',
       confirmationResponseLossReplay: 'passed',
-      sessionsRevokedAndReissued: 'passed',
-      twoFactorLoginAndReplayRejection: 'passed',
-      stepUp: 'passed',
+      stepUpMalformedGroups: 'passed',
+      stepUpWrongPasswordAndOtp: 'passed',
+      stepUpNormalizedGrant: 'passed',
       logoutAllAndRecovery: 'passed',
       disableAndResponseLossReplay: 'passed',
     }));
