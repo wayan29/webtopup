@@ -126,6 +126,10 @@ interface OpsSnapshotData {
         threshold_minutes: number;
         total: number;
     };
+    provider_outbox?: {
+        pending?: number | null;
+        oldest_pending_age_seconds?: number | null;
+    } | null;
 }
 
 interface NotificationSummaryData {
@@ -155,6 +159,14 @@ type FinanceCard = {
 const formatCurrency = (value: number) => `Rp${value.toLocaleString('id-ID')}`;
 
 const formatNumber = (value: number) => value.toLocaleString('id-ID');
+
+const formatDuration = (totalSeconds: number) => {
+    const seconds = Math.max(0, Math.floor(totalSeconds));
+    if (seconds < 60) return `${seconds} detik`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} menit`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)} jam`;
+    return `${Math.floor(seconds / 86400)} hari`;
+};
 
 const parseDateValue = (value: string) => {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -640,7 +652,7 @@ export default function AdminDashboard() {
                 ) : null}
 
                 {opsSnapshot ? (
-                    <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
                         <div className="ui-panel-muted ui-border rounded-2xl border p-4">
                             <p className="ui-text-muted text-[10px] font-bold uppercase tracking-[0.16em]">Trx Hari Ini</p>
                             <p className="ui-text mt-2 text-3xl font-black">{formatNumber(opsSnapshot.transactions_today.total)}</p>
@@ -667,6 +679,23 @@ export default function AdminDashboard() {
                             <p className="ui-text mt-2 text-3xl font-black">{formatNumber(opsSnapshot.vendors.active)}/{formatNumber(opsSnapshot.vendors.total)}</p>
                             <p className="ui-warning-text mt-1 text-xs font-bold">
                                 {formatNumber(opsSnapshot.stuck.total)} stuck &gt; {opsSnapshot.stuck.threshold_minutes}m
+                            </p>
+                        </div>
+                        <div className="ui-panel-muted ui-border rounded-2xl border p-4">
+                            <p className="ui-text-muted text-[10px] font-bold uppercase tracking-[0.16em]">Provider Pending</p>
+                            <p className="ui-text mt-2 text-3xl font-black">
+                                {typeof opsSnapshot.provider_outbox?.pending === 'number'
+                                    && Number.isSafeInteger(opsSnapshot.provider_outbox.pending)
+                                    && opsSnapshot.provider_outbox.pending >= 0
+                                    ? formatNumber(opsSnapshot.provider_outbox.pending)
+                                    : 'Belum tersedia'}
+                            </p>
+                            <p className="ui-warning-text mt-1 text-xs font-bold">
+                                Tertua {typeof opsSnapshot.provider_outbox?.oldest_pending_age_seconds === 'number'
+                                    && Number.isFinite(opsSnapshot.provider_outbox.oldest_pending_age_seconds)
+                                    && opsSnapshot.provider_outbox.oldest_pending_age_seconds >= 0
+                                    ? formatDuration(opsSnapshot.provider_outbox.oldest_pending_age_seconds)
+                                    : '—'}
                             </p>
                         </div>
                     </div>
