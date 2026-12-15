@@ -134,3 +134,70 @@ pub async fn admin_update(
 ) -> Response {
     execute_site_config_mutation(state, headers, payload).await
 }
+pub async fn admin_single_update_disabled(
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Err(response) = require_sql_permission(&headers, &state, "manageSettings").await {
+        return response;
+    }
+    single_update_disabled_response()
+}
+
+fn single_update_disabled_response() -> Response {
+    let message = "Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi";
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(json!({
+            "message": message,
+            "error": {
+                "code": "SETTINGS_SINGLE_MUTATION_DISABLED",
+                "message": message
+            }
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod single_update_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_single_setting_update_preserves_405_contract() {
+        let response = single_update_disabled_response();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "message": "Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi",
+                "error": {
+                    "code": "SETTINGS_SINGLE_MUTATION_DISABLED",
+                    "message": "Mutasi single-setting dinonaktifkan; gunakan bulk update ber-revisi"
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_single_setting_route_requires_trusted_proxy_and_staff_auth() {
+        let state = crate::security::test_app_state_with_proxy_secret(
+            "settings-single-update-rust-secret-for-test",
+        );
+        let untrusted = admin_single_update_disabled(HeaderMap::new(), State(state.clone())).await;
+        assert_eq!(untrusted.status(), StatusCode::FORBIDDEN);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-api-v2-proxy-secret",
+            "settings-single-update-rust-secret-for-test"
+                .parse()
+                .unwrap(),
+        );
+        let anonymous = admin_single_update_disabled(headers, State(state)).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    }
+}

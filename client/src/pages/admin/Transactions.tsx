@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
     apiV2,
@@ -9,7 +9,6 @@ import {
 } from '../../api';
 import { useStepUpOrchestration } from '../../auth/useStepUpOrchestration';
 import { stepUpActionErrorMessage } from '../../auth/withStepUp';
-import DigiflazzSellerTransactionsPanel from '../../components/admin/DigiflazzSellerTransactionsPanel';
 import {
     canRecheckVendor,
     isDeferredValidation,
@@ -36,6 +35,8 @@ import {
     X,
     XCircle,
 } from 'lucide-react';
+
+const DigiflazzSellerTransactionsPanel = lazy(() => import('../../components/admin/DigiflazzSellerTransactionsPanel'));
 
 type TransactionStatus = 'pending' | 'processing' | 'success' | 'failed';
 type TransactionSource = 'web' | 'api';
@@ -1979,10 +1980,16 @@ export default function AdminTransactions() {
                     )}
 </>
             ) : (
-                <DigiflazzSellerTransactionsPanel
-                    canManageCallbacks={canManageSellerCallbacks}
-                    initialFilters={{ callback: sellerInitialCallbackFilter }}
-                />
+                <Suspense fallback={(
+                    <div className="ui-panel-muted rounded-xl p-6 text-center ui-text-muted" role="status" aria-live="polite">
+                        Memuat transaksi Digiflazz Seller…
+                    </div>
+                )}>
+                    <DigiflazzSellerTransactionsPanel
+                        canManageCallbacks={canManageSellerCallbacks}
+                        initialFilters={{ callback: sellerInitialCallbackFilter }}
+                    />
+                </Suspense>
             )}
             {stepUp.dialog}
         </div>

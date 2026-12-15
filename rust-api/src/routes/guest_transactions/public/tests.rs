@@ -697,6 +697,23 @@ async fn with_guest_checkout_fixture(
 
 #[tokio::test]
 #[ignore = "requires disposable loopback PostgreSQL and Redis"]
+async fn checkout_fixture_applies_guest_refund_proof_schema() -> anyhow::Result<()> {
+    with_guest_checkout_fixture(async |fixture, _| {
+        let table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('guest_refund_transfer_proofs')::TEXT")
+                .fetch_one(&fixture.pool)
+                .await?;
+        anyhow::ensure!(
+            table.as_deref() == Some("guest_refund_transfer_proofs"),
+            "checkout fixture is missing the refund-proof persistence table"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback PostgreSQL and Redis"]
 async fn guest_checkout_json_uses_regular_price_after_flash_sellout() -> anyhow::Result<()> {
     with_guest_checkout_fixture(async |fixture, method| {
             let flash_sale_id = seed_single_unit_flash(&fixture.pool).await?;

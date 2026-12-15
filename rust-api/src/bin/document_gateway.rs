@@ -133,11 +133,13 @@ fn router(
     let document_fallback = Router::new().fallback(document).with_state(index);
     let asset_fallback: Router = Router::new().fallback(missing_asset);
     let api: Router = Router::new().fallback(api_not_found);
-    let mut public_api = public_api::router(upstream);
+    let mut public_api = public_api::router(upstream, auth.is_some());
     if let Some(auth) = auth {
         public_api = public_api.merge(auth::router(auth));
     }
-    let public_api = public_api.fallback(api_not_found);
+    let public_api = public_api
+        .method_not_allowed_fallback(api_not_found)
+        .fallback(api_not_found);
     Router::new()
         // Reserve both namespaces rather than forwarding arbitrary paths to the private Rust API.
         .nest("/api", api.clone())
@@ -249,6 +251,7 @@ mod tests {
             "rewards/fixture",
             "settings/public",
             "sliders",
+            "leaderboard?period=monthly",
         ] {
             let response = client.get(format!("{base}/{path}")).send().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -273,8 +276,8 @@ mod tests {
             (Method::POST, "articles"),
             (Method::PUT, "products/fixture"),
             (Method::GET, "products/admin/all"),
-            (Method::GET, "payment-methods/active"),
-            (Method::GET, "leaderboard"),
+            (Method::POST, "leaderboard"),
+            (Method::GET, "leaderboard/other"),
             (Method::GET, "articles/one%2Ftwo"),
             (Method::GET, "articles/one%252Ftwo"),
         ] {
@@ -290,6 +293,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaderboard_forwards_bearer_without_forwarding_browser_credentials() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/v2/leaderboard",
+            get(|request: Request| async move {
+                let headers = request.headers();
+                assert_eq!(headers["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member-access-token");
+                assert!(!headers.contains_key(header::COOKIE));
+                assert!(!headers.contains_key("x-webtopup-user-id"));
+                assert!(!headers.contains_key("x-webtopup-user-role"));
+                assert_eq!(request.uri().query(), Some("period=weekly"));
+                (
+                    [(header::CACHE_CONTROL, "public, max-age=60")],
+                    Json(json!({
+                        "items": [],
+                        "currentUser": null,
+                        "meta": {"period": "weekly"}
+                    })),
+                )
+            }),
+        );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base}/leaderboard?period=weekly"))
+            .header(header::AUTHORIZATION, "Bearer member-access-token")
+            .header(header::COOKIE, "wb_refresh=must-not-forward")
+            .header("x-webtopup-user-id", "must-not-forward")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({
+                "items": [],
+                "currentUser": null,
+                "meta": {"period": "weekly"}
+            })
+        );
+        edge_task.abort();
+        source_task.abort();
+    }
+
     async fn public_reads_preserve_contract_without_forwarding_credentials_or_other_routes() {
         const SECRET: &str = "fixture-secret-only-for-local-tests";
         let source = bind().await;
@@ -413,5 +475,153 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(response.headers()["cache-control"], "no-store");
         edge_task.abort();
+    }
+    #[tokio::test]
+    async fn report_routes_forward_auth_only_to_exact_get_routes() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = ["dashboard", "sales", "sales/summary", "promo"]
+            .into_iter()
+            .fold(Router::new(), |router, route| {
+                router.route(
+                    &format!("/v2/reports/{route}"),
+                    get(move |request: Request| async move {
+                        assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
+                        assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
+                        Json(json!({"route":route})).into_response()
+                    }),
+                )
+            })
+            .route(
+                "/v2/reports/promo/export",
+                get(|request: Request| async move {
+                    assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
+                    assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
+                    (
+                        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                        "csv-data",
+                    )
+                        .into_response()
+                }),
+            );
+        let upstream = upstream.route(
+            "/v2/vouchers",
+            get(|request: Request| async move {
+                assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
+                Json(json!({"items":[]})).into_response()
+            }),
+        );
+        let upstream = upstream.route(
+            "/v2/vouchers/export",
+            get(|request: Request| async move {
+                assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
+                (
+                    [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                    "voucher-csv",
+                )
+                    .into_response()
+            }),
+        );
+        let upstream = upstream.route(
+            "/v2/dashboard/ops-snapshot",
+            get(|request: Request| async move {
+                assert_eq!(request.headers()["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer fixture");
+                Json(json!({"snapshot":"ops"})).into_response()
+            }),
+        );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        for route in ["dashboard", "sales", "sales/summary", "promo"] {
+            let response = client
+                .get(format!("{base}/reports/{route}"))
+                .header(header::AUTHORIZATION, "Bearer fixture")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{route}");
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap(),
+                json!({"route":route})
+            );
+        }
+        let response = client
+            .get(format!("{base}/reports/promo/export?startDate=2026-12-01"))
+            .header(header::AUTHORIZATION, "Bearer fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(response.text().await.unwrap(), "csv-data");
+        let response = client
+            .get(format!("{base}/vouchers"))
+            .header(header::AUTHORIZATION, "Bearer fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"items":[]})
+        );
+        let response = client
+            .get(format!("{base}/vouchers/export?kind=all"))
+            .header(header::AUTHORIZATION, "Bearer fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(response.text().await.unwrap(), "voucher-csv");
+        let response = client
+            .get(format!("{base}/dashboard/ops-snapshot"))
+            .header(header::AUTHORIZATION, "Bearer fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"snapshot":"ops"})
+        );
+
+        for (method, path) in [
+            (Method::GET, "vouchers/giveaways"),
+            (Method::POST, "vouchers/export"),
+            (Method::GET, "reports/promo/export/other"),
+            (Method::POST, "reports/promo/export"),
+            (Method::GET, "dashboard/ops-snapshot/other"),
+            (Method::POST, "dashboard/ops-snapshot"),
+        ] {
+            let response = client
+                .request(method, format!("{base}/{path}"))
+                .header(header::AUTHORIZATION, "Bearer fixture")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        edge_task.abort();
+        source_task.abort();
     }
 }

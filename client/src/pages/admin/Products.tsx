@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiV2 } from '../../api';
 import { Plus, Search, Package, FileSpreadsheet, X, AlertCircle, Download, Sparkles, LayoutGrid, List, Edit2, ArrowUpDown, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, SlidersHorizontal, Power, Trash2, ExternalLink, Settings2 } from 'lucide-react';
-import ProductModal from '../../components/admin/ProductModal';
-import ProductSorting from '../../components/admin/ProductSorting';
 import { useAuthStore } from '../../store/useAuthStore';
+
+const ProductModal = lazy(() => import('../../components/admin/ProductModal'));
+const ProductSorting = lazy(() => import('../../components/admin/ProductSorting'));
 
 interface Category {
     _id: string;
@@ -3067,16 +3068,27 @@ export default function AdminProducts() {
                 </div>
             )}
 
-            {canManageProducts && (
+            {canManageProducts && isModalOpen && (
+                <Suspense fallback={(
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" role="status" aria-live="polite">
+                        <div className="ui-panel rounded-2xl px-6 py-4">Memuat formulir produk…</div>
+                    </div>
+                )}>
                 <ProductModal
                     isOpen={isModalOpen}
                     onClose={() => { setIsModalOpen(false); setIsDuplicating(false); }}
                     onSubmit={handleSubmit}
                     initialData={selectedProduct}
                 />
+                </Suspense>
             )}
 
-            {canManageProducts && (
+            {canManageProducts && isSortingOpen && (
+                <Suspense fallback={(
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" role="status" aria-live="polite">
+                        <div className="ui-panel rounded-2xl px-6 py-4">Memuat pengaturan sorting…</div>
+                    </div>
+                )}>
                 <ProductSorting
                     isOpen={isSortingOpen}
                     onClose={() => setIsSortingOpen(false)}
@@ -3084,6 +3096,7 @@ export default function AdminProducts() {
                     operators={operatorsAll}
                     productTypes={productTypesAll}
                 />
+                </Suspense>
             )}
         </div>
     );

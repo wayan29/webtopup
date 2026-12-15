@@ -19,6 +19,7 @@ pub mod articles;
 pub mod audit_logs;
 #[path = "auth_sql.rs"]
 pub mod auth;
+pub(crate) mod checkout_validation;
 pub mod content;
 pub mod dashboard;
 pub mod deposits;
@@ -88,6 +89,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route(
             "/v2/auth/device-selection",
             axum::routing::post(crate::sql_auth::device_selection),
+        )
+        .route(
+            "/v2/auth/session-presence",
+            get(crate::routes::auth::session_presence),
         )
         .route("/v2/auth/me", get(crate::sql_auth::me))
         .route(
@@ -529,6 +534,20 @@ pub fn app(state: Arc<AppState>) -> Router {
             post(guest_transactions::confirm_admin),
         )
         .route(
+            "/v2/guest-transactions/{id}/refund",
+            post(guest_transactions::record_refund).layer(DefaultBodyLimit::max(
+                guest_transactions::MAX_REFUND_JSON_BYTES,
+            )),
+        )
+        .route(
+            "/v2/guest-transactions/{id}/refund/proof",
+            get(guest_transactions::download_refund_proof)
+                .post(guest_transactions::attach_refund_proof)
+                .layer(DefaultBodyLimit::max(
+                    guest_transactions::MAX_REFUND_JSON_BYTES,
+                )),
+        )
+        .route(
             "/v2/guest-transactions/{id}/status",
             axum::routing::put(guest_transactions::update_status_admin),
         )
@@ -776,7 +795,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/v2/settings/admin/update",
             axum::routing::put(settings::admin_update),
         )
-        .route("/v2/settings/admin/{key}", get(settings::admin_detail))
+        .route(
+            "/v2/settings/admin/{key}",
+            get(settings::admin_detail).put(settings::admin_single_update_disabled),
+        )
         .route(
             "/v2/margins",
             get(margins::get_margins).put(margins::update_margins),

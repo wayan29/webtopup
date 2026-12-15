@@ -1,15 +1,13 @@
-import { Suspense, useEffect, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactElement } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import MainLayout from './layouts/MainLayout';
 import AuthLayout from './layouts/AuthLayout';
-import DashboardLayout from './layouts/DashboardLayout';
 import { Home, Login, StaffLogin, Register, Leaderboard, Articles, Products, Order, CheckTransaction } from './pages/PublicRoutes';
 import { STAFF_LOGIN_PATH, loginPathWithReturnTo } from './auth/loginIntent';
 import { captureGuestAuthEntry, guestRouteShouldRedirect, type GuestAuthEntry } from './auth/guestAuthIntent';
 import { isPublicAppPath } from './auth/publicRouteIntent';
 import { DashboardIndex, DashboardHistory, DashboardMutation, DashboardReport } from './pages/dashboard/DashboardRoutes';
 import { Deposit, RedeemVoucher, Transactions, Mutations, Reports, Settings, Account, Credits } from './pages/MemberRoutes';
-import AdminLayout from './layouts/AdminLayout';
 import {
   AdminDashboard,
   AdminDeposits,
@@ -63,11 +61,10 @@ import {
 import SessionStateScreen from './components/auth/SessionStateScreen';
 import IdleLockScreen from './components/auth/IdleLockScreen';
 import SessionManagement from './pages/SessionManagement';
-import {
-  getAdminRoutePermission,
-  getPreferredAdminLandingPath,
-  type AdminPermissionKey
-} from './lib/adminNav';
+import { getAdminRoutePermission, getPreferredAdminLandingPath, type AdminPermissionKey } from './lib/adminNav';
+
+const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
+const DashboardLayout = lazy(() => import('./layouts/DashboardLayout'));
 
 function AuthLoading() {
   return (

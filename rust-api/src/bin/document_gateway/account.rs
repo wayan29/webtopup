@@ -7,6 +7,47 @@ mod checkout;
 #[path = "provider_callback.rs"]
 mod provider_callback;
 
+const GUEST_LIST: &str = "/guest-transactions";
+const MANUAL_LIST: &str = "/transactions/manual";
+const NOTIFICATION_LIST: &str = "/notifications/admin";
+const DEPOSIT_LIST: &str = "/deposits/admin/list";
+const PRODUCT_LIST: &str = "/products/admin/all";
+const PAYMENT_CATEGORY_LIST: &str = "/payment-categories/admin/all";
+const FLASH_SALE_LIST: &str = "/flash-sales/admin/all";
+const CATALOG_CATEGORY_LIST: &str = "/categories/admin/all";
+const OPERATOR_LIST: &str = "/operators/admin/all";
+const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
+const PAYMENT_METHOD_LIST: &str = "/payment-methods/admin/all";
+const PRODUCT_SORTING: &str = "/products/admin/sorting";
+const OPERATOR_DETAIL: &str = "/operators/admin/{id}";
+const PRODUCT_TYPE_DETAIL: &str = "/product-types/admin/{id}";
+const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
+const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
+const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
+
+fn list_permission(path: &str) -> Option<&'static str> {
+    match path {
+        GUEST_LIST => Some("viewTransactions"),
+        MANUAL_LIST => Some("processManualTransaction"),
+        NOTIFICATION_LIST => Some("viewDashboard"),
+        DEPOSIT_LIST => Some("viewDeposits"),
+        PRODUCT_LIST => Some("viewProducts"),
+        PAYMENT_CATEGORY_LIST => Some("viewPayment"),
+        FLASH_SALE_LIST => Some("manageProducts"),
+        CATALOG_CATEGORY_LIST => Some("viewProducts"),
+        OPERATOR_LIST => Some("viewProducts"),
+        PRODUCT_TYPE_LIST => Some("viewProducts"),
+        PAYMENT_METHOD_LIST => Some("viewPayment"),
+        PRODUCT_SORTING => Some("viewProducts"),
+        OPERATOR_DETAIL => Some("viewProducts"),
+        PRODUCT_TYPE_DETAIL => Some("viewProducts"),
+        NOTIFICATION_SUMMARY => Some("viewDashboard"),
+        STUCK_TRANSACTIONS => Some("viewTransactions"),
+        PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Route {
     path: &'static str,
@@ -25,8 +66,25 @@ fn route(path: &'static str, method: MethodFilter) -> Route {
 pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
     use MethodFilter as M;
     for route in [
+        route(GUEST_LIST, M::GET),
+        route(MANUAL_LIST, M::GET),
+        route(NOTIFICATION_LIST, M::GET),
+        route(DEPOSIT_LIST, M::GET),
+        route(PRODUCT_LIST, M::GET),
+        route(PAYMENT_CATEGORY_LIST, M::GET),
+        route(FLASH_SALE_LIST, M::GET),
+        route(CATALOG_CATEGORY_LIST, M::GET),
+        route(OPERATOR_LIST, M::GET),
+        route(PRODUCT_TYPE_LIST, M::GET),
+        route(PAYMENT_METHOD_LIST, M::GET),
+        route(PRODUCT_SORTING, M::GET),
+        route(OPERATOR_DETAIL, M::GET),
+        route(PRODUCT_TYPE_DETAIL, M::GET),
         route("/auth/me", M::GET),
         route("/auth/2fa/status", M::GET),
+        route(NOTIFICATION_SUMMARY, M::GET),
+        route(STUCK_TRANSACTIONS, M::GET),
+        route(PAYMENT_METHODS_ACTIVE, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -47,8 +105,24 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/login-activity", M::GET),
         route("/users/me/balance-history", M::GET),
         route("/users/me/password", M::PUT),
+        route("/transactions", M::GET),
+        route("/deposits", M::GET.or(M::POST)),
         route("/staff/me/profile", M::GET),
+        route("/articles", M::POST),
+        route("/articles/{slug}", M::PUT.or(M::DELETE)),
+        route("/products", M::POST),
+        route("/products/{id}", M::PUT.or(M::DELETE)),
         route("/staff/me/avatar", M::POST.or(M::DELETE)),
+        route("/payment-categories/active", M::GET),
+        route("/dashboard/ops-snapshot", M::GET),
+        route("/rewards/admin/all", M::GET),
+        route("/settings/admin/all", M::GET),
+        route("/points/stats", M::GET),
+        route("/points/settings", M::GET),
+        route("/vouchers", M::GET),
+        route("/vouchers/giveaways", M::GET),
+        route("/vouchers/giveaways/{id}", M::GET),
+        route("/vendors/admin/all", M::GET),
         Route {
             group: Some("security.password"),
             ..route("/staff/me/profile", M::PUT)
@@ -62,13 +136,23 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
             route.path,
             on(
                 route.method,
-                move |State(config): State<Config>, request: Request| {
-                    handle(config, request, route)
+                move |State(config): State<Config>, request: Request| async move {
+                    let list =
+                        list_permission(route.path).is_some() && request.method() == Method::GET;
+                    let mut response = handle(config, request, route).await;
+                    if list && !response.headers().contains_key("x-trace-id") {
+                        response.headers_mut().insert("x-trace-id", trace_id());
+                    }
+                    response
                 },
             ),
         );
     }
     provider_callback::routes(checkout::routes(router))
+}
+
+fn trace_id() -> HeaderValue {
+    HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).unwrap()
 }
 
 #[derive(Deserialize)]
@@ -83,6 +167,8 @@ struct User {
     id: Uuid,
     email: String,
     role: String,
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -143,7 +229,7 @@ fn invalid_admission() -> Response {
     )
 }
 
-async fn read_json(mut response: reqwest::Response) -> Option<Value> {
+pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> {
     if !single(response.headers(), "content-type").is_some_and(is_json) {
         return None;
     }
@@ -226,6 +312,11 @@ async fn admit(
 async fn handle(config: Config, request: Request, route: Route) -> Response {
     let config = &config.0;
     let method = request.method().clone();
+    // Axum otherwise dispatches HEAD to the registered GET handler.
+    let permission = list_permission(route.path);
+    if permission.is_some() && method != Method::GET {
+        return super::super::api_not_found().await;
+    }
     let mutation = method != Method::GET && method != Method::HEAD;
     if mutation
         && !single(request.headers(), "origin")
@@ -383,17 +474,66 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             }
         }
     }
-    let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).unwrap();
+    let trace = trace_id();
     let identity = match admit(config, &credential, &method, route.path, &trace).await {
         Ok(identity) => identity,
         Err(response) => return response,
     };
+    if matches!(
+        route.path,
+        "/transactions"
+            | "/deposits"
+            | "/users/me/balance-history"
+            | "/users/me/login-activity"
+            | "/users/me/profile"
+            | "/users/me/password"
+    ) && identity.user.role != "member"
+    {
+        return message(
+            StatusCode::FORBIDDEN,
+            "Hanya member yang dapat mengakses data ini",
+        );
+    }
+    if let Some(required) = permission.filter(|required| *required != "__authenticated") {
+        let denial = match identity.user.role.as_str() {
+            "owner" => None,
+            "admin" | "cs" if identity.user.permissions.iter().any(|p| p == required) => None,
+            "member" => Some("Forbidden: No access to admin panel"),
+            _ => Some("Forbidden: Permission denied"),
+        };
+        if let Some(text) = denial {
+            return auth_error(StatusCode::FORBIDDEN, "PERMISSION_DENIED", text);
+        }
+    }
     if (rotation.is_some() || route.path == "/staff/me/avatar" || route.path == "/auth/2fa/setup")
         && identity.user.role == "member"
     {
         return message(StatusCode::FORBIDDEN, "Forbidden: No access to admin panel");
     }
-    let mut target = format!("/v2{}", route.path);
+    let additional_permission = match route.path {
+        "/articles" | "/articles/{slug}" => Some("manageSettings"),
+        "/products" | "/products/{id}" => Some("manageProducts"),
+        "/dashboard/ops-snapshot" => Some("viewDashboard"),
+        "/rewards/admin/all" => Some("manageProducts"),
+        "/settings/admin/all" => Some("manageSettings"),
+        "/points/stats" | "/points/settings" => Some("manageProducts"),
+        "/vouchers/giveaways" => Some("manageVouchers"),
+        "/vouchers/giveaways/{id}" => Some("manageVouchers"),
+        "/vouchers" => Some("manageVouchers"),
+        "/vendors/admin/all" => Some("manageVendors"),
+        _ => None,
+    };
+    if additional_permission.is_some_and(|required| {
+        identity.user.role != "owner"
+            && !identity
+                .user
+                .permissions
+                .iter()
+                .any(|granted| granted == required)
+    }) {
+        return message(StatusCode::FORBIDDEN, "Forbidden: Permission denied");
+    }
+    let mut target = format!("/v2{}", parts.uri.path());
     if let Some(query) = parts
         .uri
         .query()
@@ -406,6 +546,30 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         .upstream
         .request(method.clone(), &target, &trace)
         .header("x-webtopup-session-id", identity.session_id.to_string());
+    if permission.is_some()
+        || matches!(
+            route.path,
+            "/transactions"
+                | "/deposits"
+                | "/users/me/balance-history"
+                | "/users/me/login-activity"
+                | "/users/me/profile"
+                | "/users/me/password"
+                | "/users/me/preferences"
+                | "/auth/me"
+                | "/dashboard/ops-snapshot"
+                | "/rewards/admin/all"
+                | "/settings/admin/all"
+                | "/points/stats"
+                | "/points/settings"
+                | "/vouchers/giveaways"
+                | "/vouchers/giveaways/{id}"
+                | "/vouchers"
+                | "/vendors/admin/all"
+        )
+    {
+        outbound = outbound.header("x-webtopup-user-id", identity.user.id.to_string());
+    }
     if let Some(bearer) = bearer {
         outbound = outbound.header(header::AUTHORIZATION, bearer);
     }
@@ -478,7 +642,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         audit(
             config,
             &identity,
-            route.path,
+            parts.uri.path(),
             &method,
             response.status(),
             ip,
@@ -511,6 +675,9 @@ async fn audit(
         Some("auth") => "Auth",
         Some("users") => "User",
         Some("staff") => "staff",
+        Some("articles") => "Article",
+        Some("products") => "Product",
+        Some("payment-methods" | "payment-categories") => "Payment",
         _ => unreachable!("fixed account route"),
     };
     let action = match *method {
@@ -538,7 +705,7 @@ async fn audit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::put;
+    use axum::routing::{delete, put};
 
     const ACTOR: &str = "12345678-1234-4234-8234-123456789abc";
     const SID: &str = "12345678-1234-4234-8234-123456789abd";
@@ -699,6 +866,1676 @@ mod tests {
                 );
             }
         }
+        edge_task.abort();
+        source_task.abort();
+    }
+    #[tokio::test]
+    async fn catalog_routes_require_admitted_permissions_and_forward_ids() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                let permission = match (headers[header::AUTHORIZATION].to_str().unwrap_or(""), body["path"].as_str()) {
+                    ("Bearer settings", Some("/products" | "/products/{id}")) => "manageSettings",
+                    (_, Some("/articles" | "/articles/{slug}")) => "manageSettings",
+                    (_, Some("/products" | "/products/{id}")) => "manageProducts",
+                    (_, Some("/payment-methods/active" | "/payment-categories/active")) => "authenticated",
+                    _ => "none",
+                };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"})).into_response()
+            }))
+            .route("/v2/articles", post(|headers: HeaderMap| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture");
+                Json(json!({"status":"created"}))
+            }))
+            .route("/v2/articles/{slug}", put(|request: Request| async move {
+                assert_eq!(request.uri().path(), "/v2/articles/fixture");
+                Json(json!({"status":"updated"}))
+            }))
+            .route("/v2/products", post(|| async { Json(json!({"status":"created"})) }))
+            .route("/v2/products/{id}", delete(|request: Request| async move {
+                assert_eq!(request.uri().path(), "/v2/products/fixture");
+                Json(json!({"status":"deleted"}))
+            }))
+            .route("/v2/payment-methods/active", get(|| async { Json(json!({"methods":[]})) }))
+            .route("/v2/payment-categories/active", get(|| async { Json(json!({"categories":[]})) }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "catalog-fixture".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .delete(format!("{base}/products/fixture"))
+            .bearer_auth("settings")
+            .header(header::ORIGIN, "https://example.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            denied.json::<Value>().await.unwrap()["message"],
+            "Forbidden: Permission denied"
+        );
+        for (method, path, status) in [
+            (Method::POST, "/articles", StatusCode::OK),
+            (Method::PUT, "/articles/fixture", StatusCode::OK),
+            (Method::POST, "/products", StatusCode::OK),
+            (Method::DELETE, "/products/fixture", StatusCode::OK),
+            (Method::GET, "/payment-methods/active", StatusCode::OK),
+            (Method::GET, "/payment-categories/active", StatusCode::OK),
+        ] {
+            let response = client
+                .request(method, format!("{base}{path}"))
+                .bearer_auth("fixture")
+                .header(header::ORIGIN, "https://example.test")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{path}");
+        }
+        let traversal = client
+            .put(format!("{base}/articles/../secret"))
+            .bearer_auth("fixture")
+            .header(header::ORIGIN, "https://example.test")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal.status(), StatusCode::NOT_FOUND);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_transaction_reads_forward_only_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/transactions");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/transactions", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!([{"_id":"txn"}]))
+            }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "transactions".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/transactions",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/transactions")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("staff", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = call("member", Method::GET).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY)
+                .await
+                .unwrap()
+                .as_ref(),
+            br#"[{"_id":"txn"}]"#.as_slice()
+        );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_deposit_reads_forward_only_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/deposits");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/deposits", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!([{"_id":"deposit"}]))
+            }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "deposits".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/deposits",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/deposits")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        let response = call("member").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY)
+                .await
+                .unwrap()
+                .as_ref(),
+            br#"[{"_id":"deposit"}]"#.as_slice()
+        );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_deposit_creation_forwards_only_admitted_member_identity() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/deposits");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/deposits", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                    assert!(body["amount"].is_number());
+                    Json(json!({"deposit":{"id":"deposit"}}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "deposit-create".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/deposits",
+            method: MethodFilter::GET.or(MethodFilter::POST),
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/deposits")
+                .header(header::ORIGIN, "https://example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::from(
+                    r#"{"amount":10000,"paymentMethodId":"method"}"#,
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("member").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_balance_history_reads_forward_only_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/me/balance-history");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/users/me/balance-history", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!({"items":[{"id":"ledger"}]}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "balance-history".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/users/me/balance-history",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/users/me/balance-history")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        let response = call("member").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY)
+                .await
+                .unwrap()
+                .as_ref(),
+            br#"{"items":[{"id":"ledger"}]}"#.as_slice()
+        );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_login_activity_reads_forward_only_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/me/login-activity");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/users/me/login-activity", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!({"items":[{"id":"login"}]}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "login-activity".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/users/me/login-activity",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/users/me/login-activity")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        let response = call("member").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY)
+                .await
+                .unwrap()
+                .as_ref(),
+            br#"{"items":[{"id":"login"}]}"#.as_slice()
+        );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn auth_me_forwards_admitted_identity_for_member_and_staff() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/auth/me");
+                let role = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ");
+                Json(json!({"user":{"id":ACTOR,"email":"user@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/auth/me", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                let role = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ");
+                Json(json!({"user":{"id":ACTOR,"role":role}}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "auth-me".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/auth/me",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        for role in ["member", "cs"] {
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/auth/me")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            let response = handle(config.clone(), request, route).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                to_bytes(response.into_body(), MAX_BODY)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                format!(r#"{{"user":{{"id":"{ACTOR}","role":"{role}"}}}}"#).as_bytes()
+            );
+        }
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_profile_reads_forward_only_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/me/profile");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/users/me/profile", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!({"profile":{"id":ACTOR}}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "profile".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/users/me/profile",
+            method: MethodFilter::GET.or(MethodFilter::PUT),
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/users/me/profile")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        let response = call("member").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), MAX_BODY)
+                .await
+                .unwrap()
+                .as_ref(),
+            format!(r#"{{"profile":{{"id":"{ACTOR}"}}}}"#).as_bytes()
+        );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn preferences_forward_admitted_identity_for_member_and_staff() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/me/preferences");
+                let role = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ");
+                Json(json!({"user":{"id":ACTOR,"email":"user@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/users/me/preferences", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                let role = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ");
+                Json(json!({"preferences":{"role":role}}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "preferences".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/users/me/preferences",
+            method: MethodFilter::GET.or(MethodFilter::PUT),
+            group: None,
+        };
+        for role in ["member", "cs"] {
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/users/me/preferences")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            let response = handle(config.clone(), request, route).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                to_bytes(response.into_body(), MAX_BODY)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                format!(r#"{{"preferences":{{"role":"{role}"}}}}"#).as_bytes()
+            );
+        }
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_password_change_forwards_only_admitted_member_identity() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/me/password");
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/users/me/password", put(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                    assert!(body["currentPassword"].is_string());
+                    Json(json!({"message":"Password berhasil diubah"}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "password".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/users/me/password",
+            method: MethodFilter::PUT,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::PUT)
+                .uri("/users/me/password")
+                .header(header::ORIGIN, "https://example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::from(
+                    r#"{"currentPassword":"old","newPassword":"new","confirmPassword":"new"}"#,
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("staff").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = call("member").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn notification_summary_requires_dashboard_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/notifications/admin/summary");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer dashboard" { "viewDashboard" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/notifications/admin/summary", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"unread":1})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "notifications".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/notifications/admin/summary",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/notifications/admin/summary")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("products").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("dashboard").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn ops_snapshot_requires_dashboard_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/dashboard/ops-snapshot");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer dashboard" { "viewDashboard" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/dashboard/ops-snapshot", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"ok":true})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "ops".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/dashboard/ops-snapshot",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/dashboard/ops-snapshot")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("products").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("dashboard").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn notification_list_requires_dashboard_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/notifications/admin");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer dashboard" { "viewDashboard" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/notifications/admin", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"notifications":[]})) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "notification-list".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/notifications/admin",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/notifications/admin")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("products", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call("dashboard", Method::POST).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            call("dashboard", Method::GET).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_deposit_list_requires_view_permission_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/deposits/admin/list");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer deposits" { "viewDeposits" } else { "viewDashboard" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/deposits/admin/list", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=1&limit=1")); Json(json!({"items":[]})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "admin-deposits".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/deposits/admin/list",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/deposits/admin/list?page=1&limit=1")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("dashboard").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("deposits").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn manual_transactions_require_process_permission_and_forward_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/transactions/manual");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer manual" { "processManualTransaction" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/transactions/manual", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=1&limit=1")); Json(json!({"items":[]})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "manual".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/transactions/manual",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/transactions/manual?page=1&limit=1")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("viewer").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("manual").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn guest_transaction_list_requires_view_permission_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "GET");
+                assert_eq!(body["path"], "/guest-transactions");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer viewer" { "viewTransactions" } else { "processManualTransaction" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/guest-transactions", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=1&limit=1&scope=actionable")); Json(json!({"items":[]})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "guest-admin".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/guest-transactions",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/guest-transactions?page=1&limit=1&scope=actionable")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("manual").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("viewer").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn stuck_transactions_require_view_permission_and_forward_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/transactions/stuck");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer viewer" { "viewTransactions" } else { "processManualTransaction" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/transactions/stuck", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("thresholdMinutes=15&limit=5")); Json(json!({"items":[]})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "stuck".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/transactions/stuck",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri("/transactions/stuck?thresholdMinutes=15&limit=5")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(call("manual").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("viewer").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_products_require_view_permission_and_forward_filters() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/products/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer viewer" { "viewProducts" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/products/admin/all", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("status=active&search=pulsa")); Json(json!({"items":[]})) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "products".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/products/admin/all",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/products/admin/all?status=active&search=pulsa")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("manager", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call("viewer", Method::POST).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("viewer", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn category_admin_list_requires_view_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/categories/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer products" { "viewProducts" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/categories/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!([{"name":"Games"}])) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "category-admin".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/categories/admin/all",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/categories/admin/all")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("transactions", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call("products", Method::POST).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn operator_admin_list_requires_view_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/operators/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer products" { "viewProducts" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/operators/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!([{"name":"Operator"}])) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "operator-admin".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/operators/admin/all",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/operators/admin/all")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("transactions", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn product_type_admin_list_requires_view_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/product-types/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer products" { "viewProducts" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/product-types/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!([{"name":"Standard"}])) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "product-types".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/product-types/admin/all",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/product-types/admin/all")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("transactions", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn rewards_admin_list_requires_manage_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/rewards/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer rewards" { "manageProducts" } else { "viewProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/rewards/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!([{"name":"Reward"}])) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "rewards-admin".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!("{base}/rewards/admin/all"))
+            .bearer_auth("viewer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let wrong_method = client
+            .post(format!("{base}/rewards/admin/all"))
+            .bearer_auth("rewards")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_method.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(format!("{base}/rewards/admin/all"))
+            .bearer_auth("rewards")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!([{"name":"Reward"}])
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_settings_require_manage_settings_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/settings/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer settings" { "manageSettings" } else { "viewSettings" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/settings/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"siteName":"Store","revision":7})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "site-settings".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!("{base}/settings/admin/all"))
+            .bearer_auth("viewer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(format!("{base}/settings/admin/all"))
+            .bearer_auth("settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"siteName":"Store","revision":7})
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn points_stats_requires_manage_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/points/stats");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer rewards" { "manageProducts" } else { "viewProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/points/stats", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"earned":2,"redeemed":1})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "points-stats".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/points/stats"))
+                .bearer_auth("viewer")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/points/stats"))
+                .bearer_auth("rewards")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+    #[tokio::test]
+    async fn points_settings_requires_manage_products_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/points/settings");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer rewards" { "manageProducts" } else { "viewProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/points/settings", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"pointsPerTransaction":100,"pointValueRate":1})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "points-settings".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/points/settings"))
+                .bearer_auth("viewer")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/points/settings"))
+                .bearer_auth("rewards")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn giveaway_list_requires_manage_vouchers_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/vouchers/giveaways");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer vouchers" { "manageVouchers" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/vouchers/giveaways", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=1&limit=30")); Json(json!({"giveaways":[],"pagination":{"page":1,"limit":30,"total":0,"pages":0}})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "giveaways".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers/giveaways?page=1&limit=30"))
+                .bearer_auth("products")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers/giveaways?page=1&limit=30"))
+                .bearer_auth("vouchers")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn giveaway_detail_requires_manage_vouchers_and_forwards_id() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/vouchers/giveaways/{id}");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer vouchers" { "manageVouchers" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/vouchers/giveaways/fixture-id", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"id":"fixture-id","winners":[]})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "giveaway-detail".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers/giveaways/fixture-id"))
+                .bearer_auth("products")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers/giveaways/fixture-id"))
+                .bearer_auth("vouchers")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+    #[tokio::test]
+    async fn vendor_admin_list_requires_manage_vendors_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/vendors/admin/all");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer vendors" { "manageVendors" } else { "viewProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/vendors/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!([])) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "vendor-admin".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/vendors/admin/all"))
+                .bearer_auth("products")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/vendors/admin/all"))
+                .bearer_auth("vendors")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn voucher_list_requires_manage_vouchers_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/vouchers");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer vouchers" { "manageVouchers" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/vouchers", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=2&limit=10")); Json(json!({"items":[],"total":0})) } }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "voucher-list".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers?page=2&limit=10"))
+                .bearer_auth("products")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            client
+                .get(format!("{base}/vouchers?page=2&limit=10"))
+                .bearer_auth("vouchers")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         edge_task.abort();
         source_task.abort();
     }

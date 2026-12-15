@@ -88,13 +88,17 @@ pub async fn require_sql_user(
         .map_err(IntoResponse::into_response)
 }
 
+fn sql_user_has_permission(user: &crate::sql_auth::SqlAuthenticatedUser, permission: &str) -> bool {
+    user.role == "owner" || user.permissions.iter().any(|granted| granted == permission)
+}
+
 pub async fn require_sql_permission(
     headers: &HeaderMap,
     state: &AppState,
     permission: &str,
 ) -> Result<crate::sql_auth::SqlAuthenticatedUser, axum::response::Response> {
     let user = require_sql_user(headers, state).await?;
-    if user.role != "owner" && !user.permissions.iter().any(|granted| granted == permission) {
+    if !sql_user_has_permission(&user, permission) {
         return Err((
             axum::http::StatusCode::FORBIDDEN,
             Json(serde_json::json!({"message":"Forbidden: Insufficient permissions"})),
@@ -305,6 +309,43 @@ fn implied_manage_permission(permission: &str) -> Option<&'static str> {
         "viewSettings" => Some("manageSettings"),
         "viewVendors" => Some("manageVendors"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod sql_permission_tests {
+    use super::*;
+
+    fn user(role: &str, permissions: &[&str]) -> crate::sql_auth::SqlAuthenticatedUser {
+        crate::sql_auth::SqlAuthenticatedUser {
+            id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            role: role.to_string(),
+            email: "staff@example.test".to_string(),
+            permissions: permissions
+                .iter()
+                .map(|permission| (*permission).to_string())
+                .collect(),
+            two_factor_enabled: false,
+            two_factor_enrollment_required_at: None,
+            two_factor_enrollment_completed_at: None,
+        }
+    }
+
+    #[test]
+    fn vendor_admin_permission_requires_manage_vendors_or_owner() {
+        assert!(!sql_user_has_permission(
+            &user("cs", &["viewProducts"]),
+            "manageVendors"
+        ));
+        assert!(sql_user_has_permission(
+            &user("cs", &["manageVendors"]),
+            "manageVendors"
+        ));
+        assert!(sql_user_has_permission(
+            &user("owner", &[]),
+            "manageVendors"
+        ));
     }
 }
 

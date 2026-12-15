@@ -32,6 +32,65 @@ async fn main() -> anyhow::Result<()> {
 
     let mut state = state::AppState::from_env().await?;
     verify_sql_schema(&state.pg_pool).await?;
+    if env::args().nth(1).as_deref() == Some("tokovoucher-dispatch") {
+        let worker = routes::transactions::tokovoucher_dispatch::Worker::from_env()?;
+        tokio::select! {
+            _ = worker.run(&state.pg_pool) => {},
+            _ = shutdown_signal() => {},
+        }
+        telemetry.shutdown();
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("digiflazz-dispatch") {
+        let worker = routes::transactions::dispatch::Digiflazz::from_env()?;
+        let work = worker.run(&state.pg_pool);
+        tokio::pin!(work);
+        tokio::select! {
+            _ = &mut work => {},
+            _ = shutdown_signal() => {},
+        }
+        telemetry.shutdown();
+        return Ok(());
+    }
+    if let Some(provider) = match env::args().nth(1).as_deref() {
+        Some("digiflazz-settlement") => Some("digiflazz"),
+        Some("tokovoucher-settlement") => Some("tokovoucher"),
+        _ => None,
+    } {
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("Provider settlement must listen on loopback");
+        }
+        if provider == "digiflazz" {
+            anyhow::ensure!(
+                env::var("DIGIFLAZZ_RELAY_SECRET").is_ok_and(|v| v.trim().len() >= 32),
+                "Digiflazz relay secret must be configured"
+            );
+        } else {
+            for key in [
+                "TOKOVOUCHER_SETTLEMENT_MEMBER",
+                "TOKOVOUCHER_SETTLEMENT_SECRET",
+            ] {
+                anyhow::ensure!(
+                    env::var(key).is_ok_and(|v| !v.trim().is_empty()),
+                    "{key} must be configured"
+                );
+            }
+        }
+        let app = axum::Router::new()
+            .route(
+                &format!("/v2/webhook/{provider}"),
+                axum::routing::post(routes::webhooks::receive),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        info!(%addr, provider, "Provider settlement listening");
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        telemetry.shutdown();
+        return Ok(());
+    }
 
     routes::settings::ensure_site_config_foundation_indexes(&state.pg_pool)
         .await
@@ -79,21 +138,31 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    let dispatch = (env::var("PROVIDER_OUTBOX_ENABLED").as_deref() == Ok("true"))
+        .then(|| tokio::spawn(routes::transactions::dispatch::run(Arc::clone(&state))));
 
     info!(%addr, "API v2 listening");
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
     scheduler.abort();
+    if let Some(dispatch) = dispatch {
+        dispatch.abort();
+    }
     result.context("API v2 server failed")?;
 
     telemetry.shutdown();
     Ok(())
 }
 
+const EXPECTED_MIGRATIONS: i64 = 51;
+const EXPECTED_HEAD: &str = "0060_guest_refund_transfer_proofs.sql";
+
+fn schema_migration_matches(applied: i64, head: Option<&str>) -> bool {
+    applied == EXPECTED_MIGRATIONS && head == Some(EXPECTED_HEAD)
+}
+
 async fn verify_sql_schema(pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    const EXPECTED_MIGRATIONS: i64 = 50;
-    const EXPECTED_HEAD: &str = "0059_digiflazz_pricelist_sync.sql";
     use sqlx::Row;
     let row = sqlx::query(
         "SELECT count(*)::BIGINT AS applied, max(version) AS head FROM schema_migrations",
@@ -107,7 +176,7 @@ async fn verify_sql_schema(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     let head: Option<String> = row
         .try_get("head")
         .context("PostgreSQL migration head missing")?;
-    if applied != EXPECTED_MIGRATIONS || head.as_deref() != Some(EXPECTED_HEAD) {
+    if !schema_migration_matches(applied, head.as_deref()) {
         anyhow::bail!("PostgreSQL schema is not at the application migration head");
     }
     Ok(())
@@ -134,5 +203,47 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod migration_head_tests {
+    use super::{schema_migration_matches, EXPECTED_HEAD, EXPECTED_MIGRATIONS};
+
+    #[test]
+    fn schema_migration_contract_matches_checked_in_migrations() {
+        let migration_directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut migrations = std::fs::read_dir(migration_directory)
+            .expect("migration directory should be readable")
+            .map(|entry| {
+                entry
+                    .expect("migration entry should be readable")
+                    .file_name()
+            })
+            .filter(|name| name.to_string_lossy().ends_with(".sql"))
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        migrations.sort();
+
+        assert_eq!(migrations.len() as i64, EXPECTED_MIGRATIONS);
+        assert_eq!(migrations.last().map(String::as_str), Some(EXPECTED_HEAD));
+    }
+
+    #[test]
+    fn schema_migration_guard_requires_exact_count_and_head() {
+        assert!(schema_migration_matches(
+            EXPECTED_MIGRATIONS,
+            Some(EXPECTED_HEAD)
+        ));
+        assert!(!schema_migration_matches(
+            EXPECTED_MIGRATIONS - 1,
+            Some("0059_digiflazz_pricelist_sync.sql")
+        ));
+        assert!(!schema_migration_matches(
+            EXPECTED_MIGRATIONS,
+            Some("0059_digiflazz_pricelist_sync.sql")
+        ));
+        assert!(!schema_migration_matches(EXPECTED_MIGRATIONS, None));
     }
 }
