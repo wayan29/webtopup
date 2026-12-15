@@ -174,6 +174,53 @@ test.describe('tracked public behavior', () => {
     await expectUsablePage(page);
   });
 
+  test('BCA checkout and voucher controls remain inside a narrow viewport without submitting', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.unroute('**/api/v2/**');
+    await mockPublicApi(page);
+    await page.route('**/api/v2/payment-methods', (route) => fulfillJson(route, [{
+      _id: 'bca-test-method',
+      name: 'BCA',
+      type: 'Bank Transfer',
+      category: { _id: 'bank-transfer-test', name: 'Bank Transfers', slug: 'bank-transfers' },
+      status: 'active',
+    }]));
+
+    const submittedRequests: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/api/v2/') && request.method() !== 'GET') submittedRequests.push(request.method());
+    });
+
+    await page.goto(`/order/${operator._id}/${productType._id}`);
+    const paymentGroup = page.getByRole('button', { name: 'Bank Transfers' });
+    await expect(paymentGroup).toBeVisible();
+    await paymentGroup.click();
+    const bca = page.getByRole('button', { name: 'BCA BCA Transfer Bank' });
+    await expect(bca).toBeVisible();
+    await bca.click();
+    await expect(bca).toHaveClass(/border-orange-500/u);
+
+    const voucherInput = page.getByPlaceholder('Kode diskon (opsional)');
+    const voucherButton = page.getByRole('button', { name: 'Pakai' });
+    const voucherRow = voucherInput.locator('xpath=..');
+    await voucherInput.scrollIntoViewIfNeeded();
+    await expect(voucherInput).toBeVisible();
+    await expect(voucherButton).toBeVisible();
+    const [rowBox, inputBox, buttonBox] = await Promise.all([
+      voucherRow.boundingBox(),
+      voucherInput.boundingBox(),
+      voucherButton.boundingBox(),
+    ]);
+    expect(rowBox).not.toBeNull();
+    expect(inputBox).not.toBeNull();
+    expect(buttonBox).not.toBeNull();
+    expect(inputBox!.x).toBeGreaterThanOrEqual(rowBox!.x);
+    expect(buttonBox!.x + buttonBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+    await expect(page.getByRole('button', { name: 'Beli Sekarang' })).toBeDisabled();
+    expect(submittedRequests).toEqual([]);
+  });
+
   test('approved description formatting reaches Order and unsafe markup is absent', async ({ page }) => {
     await page.goto(`/order/${operator._id}/${productType._id}`);
     const rendered = page.locator('.prose').filter({ hasText: 'Deskripsi aman' });
