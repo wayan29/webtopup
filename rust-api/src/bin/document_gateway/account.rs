@@ -122,6 +122,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/vouchers", M::GET),
         route("/vouchers/giveaways", M::GET),
         route("/vouchers/giveaways/{id}", M::GET),
+        route("/upload/list", M::GET),
         route("/vendors/admin/all", M::GET),
         Route {
             group: Some("security.password"),
@@ -565,6 +566,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/vouchers/giveaways"
                 | "/vouchers/giveaways/{id}"
                 | "/vouchers"
+                | "/upload/list"
                 | "/vendors/admin/all"
         )
     {
@@ -2304,6 +2306,128 @@ mod tests {
         source_task.abort();
     }
 
+    #[tokio::test]
+    async fn upload_list_admits_session_and_forwards_folder_query_read_only() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/upload/list");
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":"member","permissions":[]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/upload/list", get(move |request: Request| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(request.uri().query(), Some("type=icons"));
+                    Json(json!({"success":true,"files":[],"folder":"icons"}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "upload-list".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("{base}/upload/list?type=icons"))
+            .bearer_auth("member")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.json::<Value>().await.unwrap()["folder"], "icons");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let post = client
+            .post(format!("{base}/upload/list?type=icons"))
+            .bearer_auth("member")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_list_rejects_failed_session_before_listing_files() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(
+                            json!({"error":{"code":"AUTH_TOKEN_INVALID","message":"Unauthorized"}}),
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/v2/upload/list",
+                get(move || {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(json!({"success":true,"files":[],"folder":"icons"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "upload-list-denied".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("{base}/upload/list?type=icons"))
+            .bearer_auth("member")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        edge_task.abort();
+        source_task.abort();
+    }
     #[tokio::test]
     async fn giveaway_list_requires_manage_vouchers_and_forwards_query() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
