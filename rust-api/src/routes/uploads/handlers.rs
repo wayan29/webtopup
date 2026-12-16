@@ -334,6 +334,30 @@ fn asset_in_use(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn upload_folder_permission_policy_matches_gateway_contract() {
+        assert_eq!(
+            super::upload_permissions("icons"),
+            &["manageProducts", "managePayment", "manageSettings"]
+        );
+        assert_eq!(
+            super::upload_permissions("covers"),
+            &["manageProducts", "manageSettings"]
+        );
+        assert_eq!(
+            super::upload_permissions("popups"),
+            &["manageProducts", "manageSettings"]
+        );
+        assert_eq!(
+            super::upload_permissions("instructions"),
+            &["manageProducts"]
+        );
+        assert_eq!(
+            super::upload_permissions("unknown"),
+            &["manageProducts", "managePayment", "manageSettings"]
+        );
+    }
+
+    #[test]
     fn upload_delete_reports_references_before_any_destructive_step() {
         let source = include_str!("handlers.rs");
         let decision = source
