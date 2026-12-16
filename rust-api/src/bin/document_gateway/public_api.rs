@@ -109,7 +109,12 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
         ("/vouchers", "/v2/vouchers"),
         ("/dashboard/ops-snapshot", "/v2/dashboard/ops-snapshot"),
     ] {
-        if account_routes && matches!(path, "/vouchers" | "/dashboard/ops-snapshot") {
+        if account_routes
+            && matches!(
+                path,
+                "/vouchers" | "/dashboard/ops-snapshot" | "/reports/promo"
+            )
+        {
             continue;
         }
         router = router.route(
