@@ -25,6 +25,7 @@ const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
 const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
+const AUDIT_LOGS: &str = "/audit-logs";
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
@@ -46,6 +47,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         STUCK_TRANSACTIONS => Some("viewTransactions"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         PROMO_REPORT => Some("viewReports"),
+        AUDIT_LOGS => Some("viewTeam"),
         _ => None,
     }
 }
@@ -88,6 +90,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(STUCK_TRANSACTIONS, M::GET),
         route(PAYMENT_METHODS_ACTIVE, M::GET),
         route(PROMO_REPORT, M::GET),
+        route(AUDIT_LOGS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -1763,6 +1766,72 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call(Method::GET, "reports").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn audit_logs_requires_view_team_and_rejects_non_get() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/audit-logs");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer team" { "viewTeam" } else { "viewDashboard" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/audit-logs", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(uri.query(), Some("page=2&limit=1"));
+                    Json(json!({"items":[{"id":"synthetic-audit-row"}]}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "audit-logs-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: AUDIT_LOGS,
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, bearer: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/audit-logs?page=2&limit=1")
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, "dashboard-only").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            call(Method::POST, "team").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call(Method::GET, "team").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
