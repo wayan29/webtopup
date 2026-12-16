@@ -288,7 +288,7 @@ async fn require_upload_permission(
         .into_response())
 }
 
-pub(crate) fn upload_permissions(upload_type: &str) -> &'static [&'static str] {
+fn upload_permissions(upload_type: &str) -> &'static [&'static str] {
     match upload_type {
         "icons" => &["manageProducts", "managePayment", "manageSettings"],
         "covers" | "popups" => &["manageProducts", "manageSettings"],
