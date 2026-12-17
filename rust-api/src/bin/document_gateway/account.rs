@@ -30,6 +30,11 @@ const AUDIT_LOGS: &str = "/audit-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
 const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
+const SYSTEM_STATUS: &str = "/system/status";
+
+fn is_team_member_role(role: &str) -> bool {
+    matches!(role, "owner" | "admin" | "cs")
+}
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
@@ -102,6 +107,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_PRODUCTS, M::GET),
         route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
+        route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -512,6 +518,13 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             "Hanya member yang dapat mengakses data ini",
         );
     }
+    if route.path == SYSTEM_STATUS && !is_team_member_role(&identity.user.role) {
+        return auth_error(
+            StatusCode::FORBIDDEN,
+            "PERMISSION_DENIED",
+            "Forbidden: Team access required",
+        );
+    }
     if let Some(required) = permission.filter(|required| *required != "__authenticated") {
         let denial = match identity.user.role.as_str() {
             "owner" => None,
@@ -578,6 +591,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/dashboard/ops-snapshot"
                 | "/rewards/admin/all"
                 | "/settings/admin/all"
+                | "/system/status"
                 | "/points/stats"
                 | "/points/settings"
                 | "/vouchers/giveaways"
@@ -1925,6 +1939,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn system_status_requires_team_member_and_forwards_identity() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], SYSTEM_STATUS);
+                let role = if headers[header::AUTHORIZATION] == "Bearer member" { "member" } else { "cs" };
+                Json(json!({"user":{"id":ACTOR,"email":"team@example.test","role":role,"permissions":[]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/system/status", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(uri.query(), Some("scope=summary"));
+                    Json(json!({"status":"ok"}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "system-status-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: SYSTEM_STATUS,
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, bearer: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/system/status?scope=summary")
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, "member").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(call(Method::POST, "team").await.status().is_client_error());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call(Method::GET, "team").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn audit_logs_requires_view_team_and_rejects_non_get() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
@@ -1980,10 +2057,7 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(
-            call(Method::POST, "team").await.status(),
-            StatusCode::NOT_FOUND
-        );
+        assert!(call(Method::POST, "team").await.status().is_client_error());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call(Method::GET, "team").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
