@@ -2,6 +2,7 @@ name: Guest checkout tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'rust-api/**'
       - '.github/workflows/guest-checkout.yml'
@@ -18,7 +19,7 @@ permissions:
 
 jobs:
   guest-checkout-unit:
-    if: github.event_name == 'pull_request' || inputs.run_http_checkout_regressions != true
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'workflow_dispatch' && inputs.run_http_checkout_regressions != true)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

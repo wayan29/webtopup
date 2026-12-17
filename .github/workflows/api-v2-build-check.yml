@@ -2,6 +2,7 @@ name: API v2 build check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -48,5 +49,13 @@ jobs:
         run: node --test server/dist/app.routing.test.js
 
       - name: Test Axum gateway public reads
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         working-directory: rust-api
         run: cargo test --locked --bin document_gateway
+
+      - name: Test draft vendor health gateway admission
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft == true
+        working-directory: rust-api
+        run: >-
+          cargo test --locked --bin document_gateway
+          vendor_health_requires_manage_vendors_and_forwards_query
