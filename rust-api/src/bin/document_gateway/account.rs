@@ -19,6 +19,7 @@ const OPERATOR_LIST: &str = "/operators/admin/all";
 const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
 const PAYMENT_METHOD_LIST: &str = "/payment-methods/admin/all";
 const PRODUCT_SORTING: &str = "/products/admin/sorting";
+const MARGINS: &str = "/margins";
 const OPERATOR_DETAIL: &str = "/operators/admin/{id}";
 const PRODUCT_TYPE_DETAIL: &str = "/product-types/admin/{id}";
 const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
@@ -43,6 +44,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PRODUCT_TYPE_LIST => Some("viewProducts"),
         PAYMENT_METHOD_LIST => Some("viewPayment"),
         PRODUCT_SORTING => Some("viewProducts"),
+        MARGINS => Some("viewProducts"),
         OPERATOR_DETAIL => Some("viewProducts"),
         PRODUCT_TYPE_DETAIL => Some("viewProducts"),
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
@@ -85,6 +87,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PRODUCT_TYPE_LIST, M::GET),
         route(PAYMENT_METHOD_LIST, M::GET),
         route(PRODUCT_SORTING, M::GET),
+        route(MARGINS, M::GET),
         route(OPERATOR_DETAIL, M::GET),
         route(PRODUCT_TYPE_DETAIL, M::GET),
         route("/auth/me", M::GET),
@@ -2235,6 +2238,64 @@ mod tests {
             call("transactions", Method::GET).await.status(),
             StatusCode::FORBIDDEN
         );
+        assert_eq!(
+            call("products", Method::POST).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn margins_requires_view_products_permission_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/margins");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer products" { "viewProducts" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/margins", get(move |headers: HeaderMap, uri: axum::http::Uri| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); assert_eq!(uri.query(), Some("page=2")); Json(json!({"items":[{"margin":5}]})) } }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "margins-admin".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/margins",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |role: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/margins?page=2")
+                .header(header::AUTHORIZATION, format!("Bearer {role}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("transactions", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(
             call("products", Method::POST).await.status(),
             StatusCode::NOT_FOUND
