@@ -62,7 +62,6 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
         VALIDATION_PRODUCTS | VALIDATION_TAXONOMY_CATEGORIES => Some("manageSettings"),
-        DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH | VENDOR_HEALTH_SNAPSHOT => Some("manageVendors"),
         DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH | VENDOR_HEALTH_SNAPSHOT | VENDOR_STATS => {
             Some("manageVendors")
         }
