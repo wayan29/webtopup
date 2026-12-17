@@ -28,6 +28,7 @@ const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
 const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
+const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
@@ -51,6 +52,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
         VALIDATION_PRODUCTS | VALIDATION_TAXONOMY_CATEGORIES => Some("manageSettings"),
+        DIGIFLAZZ_CENTER_SUMMARY => Some("manageVendors"),
         _ => None,
     }
 }
@@ -96,6 +98,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(AUDIT_LOGS, M::GET),
         route(VALIDATION_PRODUCTS, M::GET),
         route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
+        route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -2347,6 +2350,80 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn digiflazz_center_summary_requires_manage_vendors_permission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/digiflazz-seller/center-summary");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer vendor" { "manageVendors" } else { "viewProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/digiflazz-seller/center-summary", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(uri.query(), Some("period=7d"));
+                    Json(json!({"orders":0,"period":"7d"}))
+                }
+            }).post(|| async { StatusCode::CREATED }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "vendor-summary-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!("{base}/digiflazz-seller/center-summary?period=7d"))
+            .bearer_auth("viewer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let method = client
+            .post(format!("{base}/digiflazz-seller/center-summary?period=7d"))
+            .bearer_auth("vendor")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(method.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let allowed = client
+            .get(format!("{base}/digiflazz-seller/center-summary?period=7d"))
+            .bearer_auth("vendor")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap(),
+            json!({"orders":0,"period":"7d"})
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
         source_task.abort();
     }
 
