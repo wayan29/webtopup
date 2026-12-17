@@ -27,6 +27,7 @@ const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
+const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
@@ -49,7 +50,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
-        VALIDATION_PRODUCTS => Some("manageSettings"),
+        VALIDATION_PRODUCTS | VALIDATION_TAXONOMY_CATEGORIES => Some("manageSettings"),
         _ => None,
     }
 }
@@ -94,6 +95,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PROMO_REPORT, M::GET),
         route(AUDIT_LOGS, M::GET),
         route(VALIDATION_PRODUCTS, M::GET),
+        route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -1769,6 +1771,74 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call(Method::GET, "reports").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn validation_taxonomy_categories_require_manage_settings_and_forward_query() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(_body): Json<Value>| async move {
+                let permission = if headers[header::AUTHORIZATION] == "Bearer settings" { "manageSettings" } else { "viewDashboard" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/validation-products/taxonomy/categories", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone(); async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(uri.query(), Some("status=active&search=mobile"));
+                    Json(json!([{"id":"synthetic-category"}]))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "validation-taxonomy-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: VALIDATION_TAXONOMY_CATEGORIES,
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, bearer: &str| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/validation-products/taxonomy/categories?status=active&search=mobile")
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, "dashboard-only").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            call(Method::POST, "settings").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call(Method::GET, "settings").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
