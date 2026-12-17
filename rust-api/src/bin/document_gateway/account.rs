@@ -32,6 +32,7 @@ const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/cate
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
+const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
 
 fn is_team_member_role(role: &str) -> bool {
@@ -61,7 +62,9 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
         VALIDATION_PRODUCTS | VALIDATION_TAXONOMY_CATEGORIES => Some("manageSettings"),
-        DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH | VENDOR_HEALTH_SNAPSHOT => Some("manageVendors"),
+        DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH | VENDOR_HEALTH_SNAPSHOT | VENDOR_STATS => {
+            Some("manageVendors")
+        }
         _ => None,
     }
 }
@@ -111,6 +114,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
+        route(VENDOR_STATS, M::GET),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
@@ -603,6 +607,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/vouchers"
                 | "/upload/list"
                 | "/vendors/admin/all"
+                | VENDOR_STATS
         )
     {
         outbound = outbound.header("x-webtopup-user-id", identity.user.id.to_string());
@@ -2488,6 +2493,98 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn vendor_stats_requires_manage_vendors_and_forwards_identity_and_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], VENDOR_STATS);
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer vendors" {
+                        "manageVendors"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/vendors/{id}/stats",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(uri.path(), "/v2/vendors/123e4567-e89b-12d3-a456-426614174000/stats");
+                        assert_eq!(uri.query(), Some("active=true"));
+                        Json(json!({"vendorName":"Digiflazz","totalProducts":2,"activeProducts":1,"categories":["Game"],"status":true}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "vendor-stats-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!(
+                "{base}/vendors/123e4567-e89b-12d3-a456-426614174000/stats?active=true"
+            ))
+            .bearer_auth("products")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(format!(
+                "{base}/vendors/123e4567-e89b-12d3-a456-426614174000/stats?active=true"
+            ))
+            .bearer_auth("vendors")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"vendorName":"Digiflazz","totalProducts":2,"activeProducts":1,"categories":["Game"],"status":true})
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let wrong_method = client
+            .post(format!(
+                "{base}/vendors/123e4567-e89b-12d3-a456-426614174000/stats?active=true"
+            ))
+            .bearer_auth("vendors")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_method.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
         source_task.abort();
     }
 
