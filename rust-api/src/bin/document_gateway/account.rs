@@ -30,6 +30,7 @@ const AUDIT_LOGS: &str = "/audit-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
 const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
+const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const SYSTEM_STATUS: &str = "/system/status";
 
@@ -60,7 +61,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
         VALIDATION_PRODUCTS | VALIDATION_TAXONOMY_CATEGORIES => Some("manageSettings"),
-        DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH_SNAPSHOT => Some("manageVendors"),
+        DIGIFLAZZ_CENTER_SUMMARY | VENDOR_HEALTH | VENDOR_HEALTH_SNAPSHOT => Some("manageVendors"),
         _ => None,
     }
 }
@@ -108,6 +109,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_PRODUCTS, M::GET),
         route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
+        route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
@@ -2323,6 +2325,87 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn vendor_health_requires_manage_vendors_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], "/vendors/health");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer vendors" {
+                        "manageVendors"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/vendors/health",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(uri.query(), Some("source=dashboard"));
+                        Json(json!({"generatedAt":"2026-12-17T00:00:00Z","vendors":[]}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "vendor-health-read-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/vendors/health",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |token: &str, method: Method| {
+            let config = config.clone();
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/vendors/health?source=dashboard")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call("products", Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(call("vendors", Method::GET).await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            call("vendors", Method::POST).await.status(),
+            StatusCode::NOT_FOUND
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
