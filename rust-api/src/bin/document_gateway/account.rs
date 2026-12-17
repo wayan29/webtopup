@@ -26,6 +26,7 @@ const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
+const MARGINS: &str = "/margins";
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
@@ -48,6 +49,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS => Some("viewTeam"),
+        MARGINS => Some("viewProducts"),
         _ => None,
     }
 }
@@ -91,6 +93,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PAYMENT_METHODS_ACTIVE, M::GET),
         route(PROMO_REPORT, M::GET),
         route(AUDIT_LOGS, M::GET),
+        route(MARGINS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
         route("/auth/step-up", M::POST),
@@ -1882,6 +1885,81 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("manual").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn margins_read_requires_view_products_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/margins");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer products" { "viewProducts" } else { "viewTransactions" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/margins", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(uri.query(), Some("scope=admin"));
+                    Json(json!({"success":true,"data":{"basic":1}}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "margins-fixture".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/margins?scope=admin");
+        let denied = client
+            .get(&url)
+            .bearer_auth("transactions")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let allowed = client
+            .get(&url)
+            .bearer_auth("products")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(allowed.json::<Value>().await.unwrap()["data"]["basic"], 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            client
+                .put(&url)
+                .bearer_auth("products")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
         source_task.abort();
     }
 
