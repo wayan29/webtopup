@@ -53,9 +53,9 @@ jobs:
         working-directory: rust-api
         run: cargo test --locked --bin document_gateway
 
-      - name: Test draft vendor health gateway admission
+      - name: Test draft vendor stats gateway admission
         if: github.event_name == 'pull_request' && github.event.pull_request.draft == true
         working-directory: rust-api
         run: >-
           cargo test --locked --bin document_gateway
-          vendor_health_requires_manage_vendors_and_forwards_query
+          vendor_stats_requires_manage_vendors_and_forwards_identity_and_query

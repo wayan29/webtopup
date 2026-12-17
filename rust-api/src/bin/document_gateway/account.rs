@@ -32,6 +32,7 @@ const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/cate
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
+const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
 
 fn is_team_member_role(role: &str) -> bool {
@@ -111,6 +112,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
+        route(VENDOR_STATS, M::GET),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
@@ -603,6 +605,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/vouchers"
                 | "/upload/list"
                 | "/vendors/admin/all"
+                | VENDOR_STATS
         )
     {
         outbound = outbound.header("x-webtopup-user-id", identity.user.id.to_string());
