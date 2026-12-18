@@ -59,3 +59,4 @@ jobs:
         run: |
           cargo test --locked --bin document_gateway digiflazz_sync_settings_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway validation_taxonomy_operators_require_manage_settings_and_forward_query
+          cargo test --locked --bin document_gateway validation_taxonomy_product_types_require_manage_settings_and_forward_query
