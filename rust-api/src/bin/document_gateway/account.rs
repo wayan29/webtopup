@@ -37,6 +37,7 @@ const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
+const POINTS_HISTORY: &str = "/points/history";
 
 fn is_team_member_role(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "cs")
@@ -146,6 +147,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/preferences", M::GET.or(M::PUT)),
         route("/users/me/login-activity", M::GET),
         route("/users/me/balance-history", M::GET),
+        route(POINTS_HISTORY, M::GET),
         route("/users/me/password", M::PUT),
         route("/transactions", M::GET),
         route("/deposits", M::GET.or(M::POST)),
@@ -527,6 +529,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         "/transactions"
             | "/deposits"
             | "/users/me/balance-history"
+            | POINTS_HISTORY
             | "/users/me/login-activity"
             | "/users/me/profile"
             | "/users/me/password"
@@ -602,6 +605,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             "/transactions"
                 | "/deposits"
                 | "/users/me/balance-history"
+                | POINTS_HISTORY
                 | "/users/me/login-activity"
                 | "/users/me/profile"
                 | "/users/me/password"
@@ -1253,6 +1257,82 @@ mod tests {
                 .as_ref(),
             br#"{"items":[{"id":"ledger"}]}"#.as_slice()
         );
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_points_history_reads_only_admitted_member_identity() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], "/points/history");
+                    let role = if headers[header::AUTHORIZATION] == "Bearer member" {
+                        "member"
+                    } else {
+                        "cs"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"member@example.test","role":role},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/points/history",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer member");
+                        assert_eq!(uri.query(), Some("transactionType=earn&page=3&limit=12"));
+                        Json(json!({"items":[{"id":"synthetic-points-entry"}]}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "member-points-history-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/points/history?transactionType=earn&page=3&limit=12");
+
+        let staff = client.get(&url).bearer_auth("staff").send().await.unwrap();
+        assert_eq!(staff.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let member = client.get(&url).bearer_auth("member").send().await.unwrap();
+        assert_eq!(member.status(), StatusCode::OK);
+        assert_eq!(
+            member.json::<Value>().await.unwrap(),
+            json!({"items":[{"id":"synthetic-points-entry"}]})
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        edge_task.abort();
         source_task.abort();
     }
 
