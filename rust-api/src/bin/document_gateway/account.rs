@@ -1889,18 +1889,32 @@ mod tests {
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", upstream.local_addr().unwrap());
         let app = Router::new()
-            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(_body): Json<Value>| async move {
-                let permission = if headers[header::AUTHORIZATION] == "Bearer settings" { "manageSettings" } else { "viewDashboard" };
-                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
-            }))
-            .route("/v2/validation-products/taxonomy/operators", get(move |headers: HeaderMap, uri: axum::http::Uri| {
-                let seen = seen.clone(); async move {
-                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
-                    assert_eq!(uri.query(), Some("status=active&search=operator"));
-                    Json(json!([{"id":"synthetic-operator"}]))
-                }
-            }));
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], VALIDATION_TAXONOMY_OPERATORS);
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer settings" {
+                        "manageSettings"
+                    } else {
+                        "viewDashboard"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/validation-products/taxonomy/operators",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(uri.query(), Some("status=active&search=operator"));
+                        Json(json!([{"id":"synthetic-operator"}]))
+                    }
+                })
+                .post(|| async { StatusCode::CREATED }),
+            );
         let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
         let config = Config(Arc::new(Settings {
             upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
@@ -1915,38 +1929,51 @@ mod tests {
             trust_local_proxy: false,
             step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
         }));
-        let route = Route {
-            path: VALIDATION_TAXONOMY_OPERATORS,
-            method: MethodFilter::GET,
-            group: None,
-        };
-        let call = |method: Method, bearer: &str| {
-            let config = config.clone();
-            let mut request = Request::builder()
-                .method(method)
-                .uri("/validation-products/taxonomy/operators?status=active&search=operator")
-                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                .body(axum::body::Body::empty())
-                .unwrap();
-            request
-                .extensions_mut()
-                .insert(axum::extract::connect_info::ConnectInfo(
-                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
-                ));
-            handle(config, request, route)
-        };
-        assert_eq!(
-            call(Method::GET, "dashboard-only").await.status(),
-            StatusCode::FORBIDDEN
-        );
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{VALIDATION_TAXONOMY_OPERATORS}?status=active&search=operator");
+
+        let denied = client
+            .get(&url)
+            .bearer_auth("dashboard-only")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let response = client
+            .get(&url)
+            .bearer_auth("settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            call(Method::POST, "settings").await.status(),
-            StatusCode::NOT_FOUND
+            response.json::<Value>().await.unwrap(),
+            json!([{"id":"synthetic-operator"}])
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(call(Method::GET, "settings").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let wrong_method = client
+            .post(&url)
+            .bearer_auth("settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_method.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        edge_task.abort();
         source_task.abort();
     }
 
