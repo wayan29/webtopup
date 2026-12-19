@@ -38,6 +38,7 @@ const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
+const USER_DETAIL: &str = "/users/{id}";
 const POINTS_HISTORY: &str = "/points/history";
 
 fn is_team_member_role(role: &str) -> bool {
@@ -64,6 +65,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
         STUCK_TRANSACTIONS => Some("viewTransactions"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
+        USER_DETAIL => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
         VALIDATION_PRODUCTS
@@ -149,6 +151,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/preferences", M::GET.or(M::PUT)),
         route("/users/me/login-activity", M::GET),
         route("/users/me/balance-history", M::GET),
+        route(USER_DETAIL, M::GET),
         route(POINTS_HISTORY, M::GET),
         route("/users/me/password", M::PUT),
         route("/transactions", M::GET),
@@ -3378,6 +3381,84 @@ mod tests {
             response.json::<Value>().await.unwrap(),
             json!({"siteName":"Store","revision":7})
         );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_user_detail_requires_view_users_and_returns_only_projection() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                async move {
+                    assert_eq!(body["path"], "/users/{id}");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer users" { "viewUsers" } else { "viewProducts" };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"admin","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }
+            }))
+            .route("/v2/users/not-a-uuid", get(|| async { (StatusCode::BAD_REQUEST, Json(json!({"message":"ID user tidak valid"}))) }))
+            .route("/v2/users/12345678-1234-4234-8234-123456789abe", get(move |headers: HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    Json(json!({"user":{"id":"12345678-1234-4234-8234-123456789abe","email":"member@example.test","balance":7,"hasOpenApiKey":true}}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "user-detail".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!("{base}/users/12345678-1234-4234-8234-123456789abe"))
+            .bearer_auth("products")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let invalid = client
+            .get(format!("{base}/users/not-a-uuid"))
+            .bearer_auth("users")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(format!(
+                "{base}/users/12345678-1234-4234-8234-123456789abe?include=summary"
+            ))
+            .bearer_auth("users")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["user"]["id"], "12345678-1234-4234-8234-123456789abe");
+        assert_eq!(body["user"]["balance"], 7);
+        assert!(body["user"].get("passwordHash").is_none());
+        assert!(body["user"].get("resetToken").is_none());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         edge_task.abort();
         source_task.abort();
