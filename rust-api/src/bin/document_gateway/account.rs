@@ -27,6 +27,7 @@ const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
+const TEAM_DETAIL: &str = "/teams/{id}";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
 const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
 const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/operators";
@@ -64,7 +65,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         STUCK_TRANSACTIONS => Some("viewTransactions"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         PROMO_REPORT => Some("viewReports"),
-        AUDIT_LOGS => Some("viewTeam"),
+        AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
         VALIDATION_PRODUCTS
         | VALIDATION_TAXONOMY_CATEGORIES
         | VALIDATION_TAXONOMY_OPERATORS
@@ -118,6 +119,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PAYMENT_METHODS_ACTIVE, M::GET),
         route(PROMO_REPORT, M::GET),
         route(AUDIT_LOGS, M::GET),
+        route(TEAM_DETAIL, M::GET),
         route(VALIDATION_PRODUCTS, M::GET),
         route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
         route(VALIDATION_TAXONOMY_OPERATORS, M::GET),
@@ -609,6 +611,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/users/me/login-activity"
                 | "/users/me/profile"
                 | "/users/me/password"
+                | TEAM_DETAIL
                 | "/users/me/preferences"
                 | "/auth/me"
                 | "/dashboard/ops-snapshot"
@@ -2290,6 +2293,76 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call(Method::GET, "team").await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn team_detail_requires_view_team_and_forwards_id_and_query() {
+        const TEAM_ID: &str = "12345678-1234-4234-8234-123456789abc";
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/teams/{id}");
+                let permissions = if headers[header::AUTHORIZATION] == "Bearer team-view" { vec!["viewTeam"] } else { vec![] };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/teams/{id}", get(|request: Request| async move {
+                if request.uri().path().ends_with("12345678-1234-4234-8234-123456789abc") {
+                    assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(request.uri().query(), Some("includeInactive=false"));
+                    Json(json!({"member":{"id":TEAM_ID,"name":"Synthetic Staff","email":"staff@example.test","role":"cs","active":true,"twoFactorEnabled":true,"permissions":{},"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}})).into_response()
+                } else {
+                    (StatusCode::NOT_FOUND, Json(json!({"message":"Anggota tim tidak ditemukan"}))).into_response()
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "team-detail-fixture".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let denied = client
+            .get(format!("{base}/teams/{TEAM_ID}"))
+            .bearer_auth("team-no-access")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let url = format!("{base}/teams/{TEAM_ID}?includeInactive=false");
+        let allowed = client
+            .get(&url)
+            .bearer_auth("team-view")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap()["member"]["id"],
+            TEAM_ID
+        );
+        let invalid_id = client
+            .get(format!("{base}/teams/not-a-canonical-id"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_id.status(), StatusCode::UNAUTHORIZED);
+        edge_task.abort();
         source_task.abort();
     }
 
