@@ -45,12 +45,16 @@ fn is_team_member_role(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "cs")
 }
 
+fn permission_granted(user_permissions: &[String], required: &str) -> bool {
     user_permissions
         .iter()
         .any(|permission| permission == required)
+        || (required == "viewUsers"
             && user_permissions
                 .iter()
                 .any(|permission| permission == "manageUsers"))
+}
+
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
         GUEST_LIST => Some("viewTransactions"),
