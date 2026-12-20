@@ -26,6 +26,12 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ("/settings/public", "/v2/settings/public", true),
     ("/sliders", "/v2/sliders", true),
     ("/leaderboard", "/v2/leaderboard", true),
+    (
+        "/sliders/admin/archived",
+        "/v2/sliders/admin/archived",
+        false,
+        true,
+    ),
 ];
 const DETAIL_ROUTES: &[(&str, &str)] = &[
     ("/categories/{id}", "/v2/categories"),
@@ -124,7 +130,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
             }),
         );
     }
-    for &(path, target, cacheable) in ROUTES {
+    for &(path, target, cacheable, forward_authorization) in ROUTES {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
@@ -134,7 +140,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
                     target,
                     None,
                     cacheable,
-                    path == "/leaderboard",
+                    forward_authorization,
                 )
             }),
         );

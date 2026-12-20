@@ -65,3 +65,4 @@ jobs:
           cargo test --locked --bin document_gateway team_detail_requires_view_team_and_forwards_id_and_query
           cargo test --locked --bin document_gateway admin_user_detail_requires_view_users_and_returns_only_projection
           cargo test --locked --bin document_gateway users_admin_list_requires_view_users_and_forwards_query
+          cargo test --locked --bin document_gateway archived_sliders_require_bearer_and_do_not_forward_browser_identity
