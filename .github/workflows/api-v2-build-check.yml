@@ -63,5 +63,6 @@ jobs:
           cargo test --locked --bin document_gateway validation_taxonomy_product_types_require_manage_settings_and_forward_query
           cargo test --locked --bin document_gateway member_points_history_reads_only_admitted_member_identity
           cargo test --locked --bin document_gateway team_detail_requires_view_team_and_forwards_id_and_query
+          cargo test --locked --bin document_gateway all_team_login_logs_requires_manage_team_and_forwards_pagination
           cargo test --locked --bin document_gateway admin_user_detail_requires_view_users_and_returns_only_projection
           cargo test --locked --bin document_gateway users_admin_list_requires_view_users_and_forwards_query
