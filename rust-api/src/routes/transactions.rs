@@ -1077,7 +1077,7 @@ pub async fn member_transactions(
     let user_id = proxy_user.id;
     let member_rows = match sqlx::query(
         "SELECT t.id,t.user_id,t.product_id,t.reference_id,t.partner_ref,t.amount,t.status,t.refunded,t.snapshot,t.created_at,t.updated_at,t.target,t.source,t.provider_reference,t.provider_result,\
-         COALESCE(u.name,'') user_name,COALESCE(p.name,'') product_name,COALESCE(p.code,'') product_code \
+         COALESCE(u.name,'') user_name,COALESCE(u.email,'') user_email,COALESCE(p.name,'') product_name,COALESCE(p.code,'') product_code \
          FROM financial_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN products p ON p.id=t.product_id \
          WHERE t.kind='member' AND t.user_id=$1 ORDER BY t.created_at DESC",
     )
