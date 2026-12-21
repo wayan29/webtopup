@@ -11,21 +11,27 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-const ROUTES: &[(&str, &str, bool)] = &[
-    ("/health", "/health", false),
-    ("/ping", "/v2/ping", false),
-    ("/categories", "/v2/categories", true),
-    ("/operators", "/v2/operators", true),
-    ("/product-types", "/v2/product-types", true),
-    ("/products", "/v2/products", true),
-    ("/articles", "/v2/articles", true),
-    ("/payment-methods", "/v2/payment-methods", true),
-    ("/payment-categories", "/v2/payment-categories", true),
-    ("/flash-sales/active", "/v2/flash-sales/active", true),
-    ("/rewards", "/v2/rewards", true),
-    ("/settings/public", "/v2/settings/public", true),
-    ("/sliders", "/v2/sliders", true),
-    ("/leaderboard", "/v2/leaderboard", true),
+const ROUTES: &[(&str, &str, bool, bool)] = &[
+    ("/health", "/health", false, false),
+    ("/ping", "/v2/ping", false, false),
+    ("/categories", "/v2/categories", true, false),
+    ("/operators", "/v2/operators", true, false),
+    ("/product-types", "/v2/product-types", true, false),
+    ("/products", "/v2/products", true, false),
+    ("/articles", "/v2/articles", true, false),
+    ("/payment-methods", "/v2/payment-methods", true, false),
+    ("/payment-categories", "/v2/payment-categories", true, false),
+    ("/flash-sales/active", "/v2/flash-sales/active", true, false),
+    ("/rewards", "/v2/rewards", true, false),
+    ("/settings/public", "/v2/settings/public", true, false),
+    ("/sliders", "/v2/sliders", true, false),
+    (
+        "/sliders/admin/archived",
+        "/v2/sliders/admin/archived",
+        false,
+        true,
+    ),
+    ("/leaderboard", "/v2/leaderboard", true, false),
 ];
 const DETAIL_ROUTES: &[(&str, &str)] = &[
     ("/categories/{id}", "/v2/categories"),
@@ -124,7 +130,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
             }),
         );
     }
-    for &(path, target, cacheable) in ROUTES {
+    for &(path, target, cacheable, forward_authorization) in ROUTES {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
@@ -134,7 +140,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
                     target,
                     None,
                     cacheable,
-                    path == "/leaderboard",
+                    forward_authorization,
                 )
             }),
         );

@@ -293,6 +293,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archived_sliders_require_bearer_and_do_not_forward_browser_identity() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/v2/sliders/admin/archived",
+            get(|request: Request| async move {
+                let headers = request.headers();
+                assert_eq!(headers["x-api-v2-proxy-secret"], SECRET);
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer staff-session-token");
+                assert!(!headers.contains_key(header::COOKIE));
+                assert!(!headers.contains_key("x-webtopup-user-id"));
+                assert!(!headers.contains_key("x-webtopup-user-role"));
+                assert!(!headers.contains_key("x-webtopup-user-permissions"));
+                assert_eq!(request.uri().query(), Some("page=2&limit=5"));
+                (
+                    [(header::CACHE_CONTROL, "private")],
+                    Json(json!({"items": []})),
+                )
+            }),
+        );
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("{base}/sliders/admin/archived?page=2&limit=5"))
+            .bearer_auth("staff-session-token")
+            .header(header::COOKIE, "wb_refresh=must-not-forward")
+            .header("x-webtopup-user-id", "must-not-forward")
+            .header("x-webtopup-user-role", "admin")
+            .header("x-webtopup-user-permissions", "manageSettings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"items": []})
+        );
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn leaderboard_forwards_bearer_without_forwarding_browser_credentials() {
         const SECRET: &str = "fixture-secret-only-for-local-tests";
         let source = bind().await;
