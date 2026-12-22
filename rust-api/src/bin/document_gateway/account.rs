@@ -1,6 +1,8 @@
 use super::*;
 use axum::routing::{on, MethodFilter};
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
+use sha2::Sha256;
 
 #[path = "checkout.rs"]
 mod checkout;
@@ -43,6 +45,7 @@ const SYSTEM_STATUS: &str = "/system/status";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
+const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
 
 fn is_team_member_role(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "cs")
@@ -85,7 +88,8 @@ fn list_permission(path: &str) -> Option<&'static str> {
         VALIDATION_PRODUCTS
         | VALIDATION_TAXONOMY_CATEGORIES
         | VALIDATION_TAXONOMY_OPERATORS
-        | VALIDATION_TAXONOMY_PRODUCT_TYPES => Some("manageSettings"),
+        | VALIDATION_TAXONOMY_PRODUCT_TYPES
+        | SLIDER_ADMIN_ALL => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SYNC_SETTINGS
         | VENDOR_HEALTH
@@ -147,6 +151,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
+        route(SLIDER_ADMIN_ALL, M::GET),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
@@ -216,6 +221,26 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         );
     }
     provider_callback::routes(checkout::routes(router))
+}
+
+fn slider_capability_assertion(
+    secret: &[u8],
+    method: &Method,
+    path: &str,
+    timestamp: &str,
+    correlation_id: &str,
+) -> String {
+    let input = [
+        "slider-contract-capability/v1",
+        method.as_str(),
+        path,
+        timestamp,
+        correlation_id,
+    ]
+    .join("\n");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC supports any key size");
+    mac.update(input.as_bytes());
+    format!("{:x}", mac.finalize().into_bytes())
 }
 
 fn trace_id() -> HeaderValue {
@@ -612,7 +637,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     if let Some(query) = parts
         .uri
         .query()
-        .filter(|_| route.path != "/auth/activity-status")
+        .filter(|_| route.path != "/auth/activity-status" && route.path != SLIDER_ADMIN_ALL)
     {
         target.push('?');
         target.push_str(query);
@@ -634,6 +659,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | TEAM_DETAIL
                 | "/users/me/preferences"
                 | "/auth/me"
+                | SLIDER_ADMIN_ALL
                 | "/dashboard/ops-snapshot"
                 | "/rewards/admin/all"
                 | "/settings/admin/all"
@@ -654,6 +680,21 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     }
     if let Some(bearer) = bearer {
         outbound = outbound.header(header::AUTHORIZATION, bearer);
+    }
+    if route.path == SLIDER_ADMIN_ALL {
+        let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+        let correlation_id = trace.to_str().expect("hex trace ID");
+        let assertion = slider_capability_assertion(
+            config.upstream.secret(),
+            &method,
+            "/v2/sliders/admin/all",
+            &timestamp,
+            correlation_id,
+        );
+        outbound = outbound
+            .header("x-webtopup-slider-contract-version", "slider-revision-v1")
+            .header("x-webtopup-slider-contract-timestamp", timestamp)
+            .header("x-webtopup-slider-contract-assertion", assertion);
     }
     let granted = route.group.map(|group| {
         single(&parts.headers, "x-step-up-token")
@@ -951,6 +992,116 @@ mod tests {
         edge_task.abort();
         source_task.abort();
     }
+    #[tokio::test]
+    async fn slider_admin_all_requires_manage_settings_and_signs_capability() {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        const PROXY_SECRET: &str = "fixture-secret-only-for-local-tests";
+        const SLIDER_PATH: &str = "/sliders/admin/all";
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], SLIDER_PATH);
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer settings" {
+                        vec!["manageSettings"]
+                    } else {
+                        vec!["viewProducts"]
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/sliders/admin/all",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-api-v2-proxy-secret"], PROXY_SECRET);
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer settings");
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert!(!headers.contains_key(header::COOKIE));
+                        assert_eq!(uri.path(), "/v2/sliders/admin/all");
+                        assert!(uri.query().is_none());
+                        assert_eq!(headers["x-webtopup-slider-contract-version"], "slider-revision-v1");
+                        let timestamp = headers["x-webtopup-slider-contract-timestamp"].to_str().unwrap();
+                        assert!(timestamp.bytes().all(|byte| byte.is_ascii_digit()));
+                        let correlation = headers["x-webtopup-correlation-id"].to_str().unwrap();
+                        let input = ["slider-contract-capability/v1", "GET", "/v2/sliders/admin/all", timestamp, correlation].join("\n");
+                        let mut mac = Hmac::<Sha256>::new_from_slice(PROXY_SECRET.as_bytes()).unwrap();
+                        mac.update(input.as_bytes());
+                        let expected = format!("{:x}", mac.finalize().into_bytes());
+                        assert_eq!(headers["x-webtopup-slider-contract-assertion"], expected);
+                        Json(json!({"sliders":[],"revision":7,"mutationContract":"slider-revision-v1"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, PROXY_SECRET).unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "slider-admin-all".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{SLIDER_PATH}");
+        let denied = client
+            .get(&url)
+            .bearer_auth("no-settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let allowed = client
+            .get(&url)
+            .bearer_auth("settings")
+            .header(header::COOKIE, "wb_refresh=must-not-forward")
+            .header("x-webtopup-user-id", "spoofed-user")
+            .header("x-webtopup-slider-contract-version", "spoofed-version")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap()["mutationContract"],
+            "slider-revision-v1"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let method_not_allowed = client
+            .post(&url)
+            .bearer_auth("settings")
+            .header(header::ORIGIN, "https://example.test")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(method_not_allowed.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
     #[tokio::test]
     async fn catalog_routes_require_admitted_permissions_and_forward_ids() {
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
