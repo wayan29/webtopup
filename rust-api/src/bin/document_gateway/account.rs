@@ -30,6 +30,7 @@ const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const TEAM_DETAIL: &str = "/teams/{id}";
+const TEAM_ADMIN_AUDIT_LOGS: &str = "/teams/admin/audit-logs";
 const TEAM_LOGIN_LOGS_ALL: &str = "/teams/login-logs/all";
 const TEAM_LOGIN_LOGS: &str = "/teams/{id}/login-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
@@ -85,7 +86,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         USER_DETAIL | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
-        TEAM_LOGIN_LOGS | TEAM_LOGIN_LOGS_ALL => Some("manageTeam"),
+        TEAM_ADMIN_AUDIT_LOGS | TEAM_LOGIN_LOGS | TEAM_LOGIN_LOGS_ALL => Some("manageTeam"),
         VALIDATION_PRODUCTS
         | VALIDATION_TAXONOMY_CATEGORIES
         | VALIDATION_TAXONOMY_OPERATORS
@@ -142,6 +143,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PROMO_REPORT, M::GET),
         route(AUDIT_LOGS, M::GET),
         route(TEAM_DETAIL, M::GET),
+        route(TEAM_ADMIN_AUDIT_LOGS, M::GET),
         route(TEAM_LOGIN_LOGS_ALL, M::GET),
         route(TEAM_LOGIN_LOGS, M::GET),
         route(VALIDATION_PRODUCTS, M::GET),
@@ -2686,6 +2688,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_admin_audit_logs_requires_manage_team_and_forwards_query() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["path"], TEAM_ADMIN_AUDIT_LOGS);
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer team-manage" {
+                        vec!["manageTeam"]
+                    } else {
+                        vec!["viewTeam"]
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"admin@example.test","role":"admin","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/teams/admin/audit-logs",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(uri.query(), Some("page=2&limit=1"));
+                        Json(json!({"logs":[{"_id":"synthetic-team-audit-row","actorName":"Synthetic Admin","action":"team.updated"}],"currentPage":2,"totalPages":2,"totalLogs":2,"pageSize":1}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "team-admin-audit-logs-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/teams/admin/audit-logs?page=2&limit=1");
+        let denied = client
+            .get(&url)
+            .bearer_auth("team-view-only")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let allowed = client
+            .get(&url)
+            .bearer_auth("team-manage")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let body = allowed.json::<Value>().await.unwrap();
+        assert_eq!(body["logs"][0]["_id"], "synthetic-team-audit-row");
+        assert_eq!(body["currentPage"], 2);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let method_not_allowed = client
+            .post(&url)
+            .bearer_auth("team-manage")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(method_not_allowed.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn team_detail_requires_view_team_and_forwards_id_and_query() {
         const TEAM_ID: &str = "12345678-1234-4234-8234-123456789abc";
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2828,6 +2918,11 @@ mod tests {
         edge_task.abort();
         source_task.abort();
     }
+    #[test]
+    fn team_admin_audit_logs_requires_manage_team() {
+        assert_eq!(list_permission(TEAM_ADMIN_AUDIT_LOGS), Some("manageTeam"));
+    }
+
     #[tokio::test]
     async fn audit_logs_requires_view_team_and_rejects_non_get() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
