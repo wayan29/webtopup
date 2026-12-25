@@ -46,6 +46,7 @@ const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
 const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
+const SLIDER_ADMIN_ARCHIVED: &str = "/sliders/admin/archived";
 
 fn is_team_member_role(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "cs")
@@ -89,7 +90,8 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VALIDATION_TAXONOMY_CATEGORIES
         | VALIDATION_TAXONOMY_OPERATORS
         | VALIDATION_TAXONOMY_PRODUCT_TYPES
-        | SLIDER_ADMIN_ALL => Some("manageSettings"),
+        | SLIDER_ADMIN_ALL
+        | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SYNC_SETTINGS
         | VENDOR_HEALTH
@@ -152,6 +154,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
         route(SLIDER_ADMIN_ALL, M::GET),
+        route(SLIDER_ADMIN_ARCHIVED, M::GET),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
@@ -633,11 +636,12 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     }) {
         return message(StatusCode::FORBIDDEN, "Forbidden: Permission denied");
     }
+    let slider_read = matches!(route.path, SLIDER_ADMIN_ALL | SLIDER_ADMIN_ARCHIVED);
     let mut target = format!("/v2{}", parts.uri.path());
     if let Some(query) = parts
         .uri
         .query()
-        .filter(|_| route.path != "/auth/activity-status" && route.path != SLIDER_ADMIN_ALL)
+        .filter(|_| route.path != "/auth/activity-status" && !slider_read)
     {
         target.push('?');
         target.push_str(query);
@@ -659,7 +663,6 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | TEAM_DETAIL
                 | "/users/me/preferences"
                 | "/auth/me"
-                | SLIDER_ADMIN_ALL
                 | "/dashboard/ops-snapshot"
                 | "/rewards/admin/all"
                 | "/settings/admin/all"
@@ -681,13 +684,13 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     if let Some(bearer) = bearer {
         outbound = outbound.header(header::AUTHORIZATION, bearer);
     }
-    if route.path == SLIDER_ADMIN_ALL {
+    if slider_read {
         let timestamp = chrono::Utc::now().timestamp_millis().to_string();
         let correlation_id = trace.to_str().expect("hex trace ID");
         let assertion = slider_capability_assertion(
             config.upstream.secret(),
             &method,
-            "/v2/sliders/admin/all",
+            &target,
             &timestamp,
             correlation_id,
         );
@@ -994,11 +997,19 @@ mod tests {
     }
     #[tokio::test]
     async fn slider_admin_all_requires_manage_settings_and_signs_capability() {
+        check_slider_read("/sliders/admin/all", "/v2/sliders/admin/all").await;
+    }
+
+    #[tokio::test]
+    async fn slider_admin_archived_requires_manage_settings_and_signs_capability() {
+        check_slider_read("/sliders/admin/archived", "/v2/sliders/admin/archived").await;
+    }
+
+    async fn check_slider_read(path: &'static str, upstream_path: &'static str) {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
 
         const PROXY_SECRET: &str = "fixture-secret-only-for-local-tests";
-        const SLIDER_PATH: &str = "/sliders/admin/all";
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1006,9 +1017,9 @@ mod tests {
         let app = Router::new()
             .route(
                 "/v2/internal/auth/admit",
-                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
-                    assert_eq!(body["path"], SLIDER_PATH);
+                    assert_eq!(body["path"], path);
                     let permissions = if headers[header::AUTHORIZATION] == "Bearer settings" {
                         vec!["manageSettings"]
                     } else {
@@ -1018,7 +1029,7 @@ mod tests {
                 }),
             )
             .route(
-                "/v2/sliders/admin/all",
+                upstream_path,
                 get(move |headers: HeaderMap, uri: axum::http::Uri| {
                     let seen = seen.clone();
                     async move {
@@ -1028,13 +1039,13 @@ mod tests {
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(headers["x-webtopup-session-id"], SID);
                         assert!(!headers.contains_key(header::COOKIE));
-                        assert_eq!(uri.path(), "/v2/sliders/admin/all");
+                        assert_eq!(uri.path(), upstream_path);
                         assert!(uri.query().is_none());
                         assert_eq!(headers["x-webtopup-slider-contract-version"], "slider-revision-v1");
                         let timestamp = headers["x-webtopup-slider-contract-timestamp"].to_str().unwrap();
                         assert!(timestamp.bytes().all(|byte| byte.is_ascii_digit()));
                         let correlation = headers["x-webtopup-correlation-id"].to_str().unwrap();
-                        let input = ["slider-contract-capability/v1", "GET", "/v2/sliders/admin/all", timestamp, correlation].join("\n");
+                        let input = ["slider-contract-capability/v1", "GET", upstream_path, timestamp, correlation].join("\n");
                         let mut mac = Hmac::<Sha256>::new_from_slice(PROXY_SECRET.as_bytes()).unwrap();
                         mac.update(input.as_bytes());
                         let expected = format!("{:x}", mac.finalize().into_bytes());
@@ -1064,7 +1075,9 @@ mod tests {
             .unwrap()
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("{base}{SLIDER_PATH}");
+        let url = format!("{base}{path}?page=2&limit=5");
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let denied = client
             .get(&url)
             .bearer_auth("no-settings")
@@ -1079,6 +1092,7 @@ mod tests {
             .header(header::COOKIE, "wb_refresh=must-not-forward")
             .header("x-webtopup-user-id", "spoofed-user")
             .header("x-webtopup-slider-contract-version", "spoofed-version")
+            .header("x-webtopup-slider-contract-assertion", "spoofed-assertion")
             .send()
             .await
             .unwrap();
