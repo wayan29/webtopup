@@ -206,7 +206,10 @@ fn cookie_names(secure: bool) -> [&'static str; 2] {
 }
 
 fn reply(status: StatusCode, body: Value) -> Response {
-    let mut response = (status, Json(body)).into_response();
+    no_store((status, Json(body)).into_response())
+}
+
+fn no_store(mut response: Response) -> Response {
     for name in ["cache-control", "cdn-cache-control", "surrogate-control"] {
         response
             .headers_mut()
