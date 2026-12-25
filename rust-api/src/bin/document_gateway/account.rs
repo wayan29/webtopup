@@ -324,6 +324,20 @@ fn invalid_admission() -> Response {
     )
 }
 
+// The archive can grow beyond the auth JSON limit. Stream only the trusted
+// snapshot body, never upstream cookies or cache directives.
+fn archived_snapshot(upstream: reqwest::Response) -> Response {
+    if !single(upstream.headers(), "content-type").is_some_and(is_json) {
+        return invalid_upstream();
+    }
+    let chunks = futures_util::stream::try_unfold(upstream, |mut response| async move {
+        let chunk = response.chunk().await?;
+        Ok::<_, reqwest::Error>(chunk.map(|bytes| (bytes, response)))
+    });
+    let body = axum::body::Body::from_stream(chunks);
+    no_store(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
 pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> {
     if !single(response.headers(), "content-type").is_some_and(is_json) {
         return None;
@@ -733,6 +747,11 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 .body(bytes);
         }
         let mut response = match outbound.send().await {
+            Ok(upstream)
+                if route.path == SLIDER_ADMIN_ARCHIVED && upstream.status() == StatusCode::OK =>
+            {
+                archived_snapshot(upstream)
+            }
             Ok(upstream) => {
                 if let Some(action) = rotation {
                     read_response(upstream, action, config.secure).await
@@ -1050,7 +1069,14 @@ mod tests {
                         mac.update(input.as_bytes());
                         let expected = format!("{:x}", mac.finalize().into_bytes());
                         assert_eq!(headers["x-webtopup-slider-contract-assertion"], expected);
-                        Json(json!({"sliders":[],"revision":7,"mutationContract":"slider-revision-v1"}))
+                        let mut sliders = Vec::new();
+                        if path == SLIDER_ADMIN_ARCHIVED {
+                            let title = "x".repeat(128);
+                            for id in 0..8192 {
+                                sliders.push(json!({"id":id,"title":title,"lifecycle":"archived"}));
+                            }
+                        }
+                        Json(json!({"sliders":sliders,"revision":7,"mutationContract":"slider-revision-v1"}))
                     }
                 }),
             );
@@ -1097,10 +1123,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
-        assert_eq!(
-            allowed.json::<Value>().await.unwrap()["mutationContract"],
-            "slider-revision-v1"
-        );
+        for name in ["cache-control", "cdn-cache-control", "surrogate-control"] {
+            assert_eq!(allowed.headers()[name], "no-store");
+        }
+        assert!(allowed.headers().contains_key("x-trace-id"));
+        let bytes = allowed.bytes().await.unwrap();
+        let snapshot: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(snapshot["mutationContract"], "slider-revision-v1");
+        assert_eq!(snapshot["revision"], 7);
+        if path == SLIDER_ADMIN_ARCHIVED {
+            assert!(bytes.len() > 1024 * 1024);
+            assert_eq!(snapshot["sliders"][8191]["id"], 8191);
+        }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let method_not_allowed = client
             .post(&url)
