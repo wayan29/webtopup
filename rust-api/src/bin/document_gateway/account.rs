@@ -40,6 +40,7 @@ const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/opera
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
+const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
 const VENDOR_HEALTH: &str = "/vendors/health";
@@ -76,7 +77,9 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
-        GUEST_LIST | DIGIFLAZZ_SELLER_LIST | STUCK_TRANSACTIONS => Some("viewTransactions"),
+        GUEST_LIST | DIGIFLAZZ_SELLER_LIST | IRS_SELLER_LIST | STUCK_TRANSACTIONS => {
+            Some("viewTransactions")
+        }
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
         DEPOSIT_LIST => Some("viewDeposits"),
@@ -173,6 +176,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
+        route(IRS_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
@@ -3505,6 +3509,17 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn irs_seller_list_requires_view_transactions_and_forwards_identity() {
+        check_staff_read(
+            "/irs-seller/orders/admin",
+            None,
+            "viewTransactions",
+            "manageVendors",
+        )
+        .await;
+    }
+
     async fn check_staff_read(
         path: &'static str,
         query: Option<&'static str>,
@@ -3538,6 +3553,10 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == IRS_SELLER_LIST {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            return Json(json!({"items":[{"id":"synthetic-irs-1","refId":"fixture-1","status":"pending","message":"synthetic","requestIp":"203.0.113.4"}]}));
+                        }
                         if path == DIGIFLAZZ_SELLER_LIST {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let row = json!({"status":"pending","message":"x".repeat(11_000)});
@@ -3610,6 +3629,9 @@ mod tests {
                 response["data"][6]["message"].as_str().unwrap().len(),
                 160_000
             );
+        } else if path == IRS_SELLER_LIST {
+            assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
+            assert_eq!(response["items"][0]["refId"], "fixture-1");
         } else if path == DIGIFLAZZ_SELLER_LIST {
             assert_eq!(response["meta"]["page"], 2);
             assert_eq!(response["summary"]["amountTotal"], 0);
