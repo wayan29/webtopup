@@ -53,6 +53,7 @@ const TOKOVOUCHER_SEARCH: &str = "/vendors/tokovoucher/search";
 const TOKOVOUCHER_BALANCE: &str = "/vendors/tokovoucher/balance";
 const TOKOVOUCHER_INTERNAL_PURCHASES: &str = "/vendors/tokovoucher/internal-purchases";
 const USER_DETAIL: &str = "/users/{id}";
+const USER_BALANCE_ADJUSTMENTS: &str = "/users/{id}/balance-adjustments";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
 const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
@@ -92,7 +93,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
         STUCK_TRANSACTIONS => Some("viewTransactions"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
-        USER_DETAIL | USERS_ADMIN_LIST => Some("viewUsers"),
+        USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
         TEAM_ADMIN_AUDIT_LOGS | TEAM_AUDIT_LOGS | TEAM_LOGIN_LOGS | TEAM_LOGIN_LOGS_ALL => {
@@ -206,6 +207,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/login-activity", M::GET),
         route("/users/me/balance-history", M::GET),
         route(USER_DETAIL, M::GET),
+        route(USER_BALANCE_ADJUSTMENTS, M::GET),
         route(USERS_ADMIN_LIST, M::GET),
         route(POINTS_HISTORY, M::GET),
         route("/users/me/password", M::PUT),
@@ -4231,6 +4233,76 @@ mod tests {
             json!({"siteName":"Store","revision":7})
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn user_balance_adjustments_requires_view_users_and_forwards_member_and_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const MEMBER: &str = "12345678-1234-4234-8234-123456789abe";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], "/users/{id}/balance-adjustments");
+                let (role, permission) = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                    "Bearer view" => ("cs", "viewUsers"),
+                    "Bearer manage" => ("admin", "manageUsers"),
+                    "Bearer member" => ("member", "viewUsers"),
+                    _ => ("admin", "viewProducts"),
+                };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":role,"permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route(&format!("/v2/users/{MEMBER}/balance-adjustments"), get(move |headers: HeaderMap, uri: axum::http::Uri| async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                assert_eq!(headers["x-webtopup-session-id"], SID);
+                assert_eq!(uri.query(), Some("limit=6"));
+                Json(json!({"items":[{"user":MEMBER,"amount":7,"balanceBefore":7,"balanceAfter":0}]}))
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "user-adjustments".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/users/{MEMBER}/balance-adjustments?limit=6",
+            edge.local_addr().unwrap()
+        );
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        for token in ["member", "products"] {
+            let denied = client.get(&url).bearer_auth(token).send().await.unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        for token in ["view", "manage"] {
+            let response = client.get(&url).bearer_auth(token).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.json::<Value>().await.unwrap();
+            assert_eq!(body["items"][0]["user"], MEMBER);
+            assert_eq!(body["items"][0]["balanceAfter"], 0);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         edge_task.abort();
         source_task.abort();
     }
