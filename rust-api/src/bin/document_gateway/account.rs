@@ -39,6 +39,7 @@ const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/cate
 const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/operators";
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
+const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
 const VENDOR_HEALTH: &str = "/vendors/health";
@@ -75,7 +76,7 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
-        GUEST_LIST => Some("viewTransactions"),
+        GUEST_LIST | DIGIFLAZZ_SELLER_LIST | STUCK_TRANSACTIONS => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
         DEPOSIT_LIST => Some("viewDeposits"),
@@ -91,7 +92,6 @@ fn list_permission(path: &str) -> Option<&'static str> {
         OPERATOR_DETAIL => Some("viewProducts"),
         PRODUCT_TYPE_DETAIL => Some("viewProducts"),
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
-        STUCK_TRANSACTIONS => Some("viewTransactions"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
@@ -172,6 +172,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_OPERATORS, M::GET),
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
+        route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
@@ -783,6 +784,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 if matches!(
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
+                        | DIGIFLAZZ_SELLER_LIST
                         | DIGIFLAZZ_INTERNAL_PURCHASES
                         | TOKOVOUCHER_PRODUCTS
                         | TOKOVOUCHER_SEARCH
@@ -3489,10 +3491,27 @@ mod tests {
     }
 
     async fn check_vendor_read(path: &'static str, query: Option<&'static str>) {
-        let large_list = matches!(
-            path,
-            DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH
-        );
+        check_staff_read(path, query, "manageVendors", "viewVendors").await;
+    }
+
+    #[tokio::test]
+    async fn digiflazz_seller_list_requires_view_transactions_and_forwards_filters() {
+        check_staff_read(
+            "/digiflazz-seller/orders/admin",
+            Some("page=2&limit=100&status=pending&callback=due&startDate=2026-01-01&endDate=2026-01-31&search=A%2BB%26C"),
+            "viewTransactions",
+            "manageVendors",
+        )
+        .await;
+    }
+
+    async fn check_staff_read(
+        path: &'static str,
+        query: Option<&'static str>,
+        required: &'static str,
+        insufficient: &'static str,
+    ) {
+        let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3503,10 +3522,10 @@ mod tests {
                 post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
                     assert_eq!(body["path"], path);
-                    let permissions = if headers[header::AUTHORIZATION] == "Bearer vendors" {
-                        vec!["manageVendors"]
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer admitted" {
+                        vec![required]
                     } else {
-                        vec!["viewVendors"]
+                        vec![insufficient]
                     };
                     Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
                 }),
@@ -3519,6 +3538,11 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == DIGIFLAZZ_SELLER_LIST {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            let row = json!({"status":"pending","message":"x".repeat(11_000)});
+                            return Json(json!({"items":vec![row;100],"meta":{"page":2,"limit":100,"total":200,"totalPages":2},"summary":{"pending":200,"amountTotal":0}}));
+                        }
                         if matches!(path, DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_INTERNAL_PURCHASES) {
                             let row = json!({"referenceId":"history-1","message":"x".repeat(160_000)});
                             return Json(json!({"success":true,"data":vec![row; 7]}));
@@ -3562,13 +3586,18 @@ mod tests {
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let denied = client
             .get(url)
-            .bearer_auth("vendors-read-only")
+            .bearer_auth("insufficient")
             .send()
             .await
             .unwrap();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
+        let allowed = client
+            .get(url)
+            .bearer_auth("admitted")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
         if matches!(
@@ -3581,6 +3610,10 @@ mod tests {
                 response["data"][6]["message"].as_str().unwrap().len(),
                 160_000
             );
+        } else if path == DIGIFLAZZ_SELLER_LIST {
+            assert_eq!(response["meta"]["page"], 2);
+            assert_eq!(response["summary"]["amountTotal"], 0);
+            assert_eq!(response["items"][99]["status"], "pending");
         } else if path == TOKOVOUCHER_BALANCE {
             assert_eq!(
                 response,
@@ -3599,7 +3632,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let wrong_method = client
             .post(url)
-            .bearer_auth("vendors")
+            .bearer_auth("admitted")
             .send()
             .await
             .unwrap();
