@@ -49,6 +49,7 @@ const TOKOVOUCHER_OPERATORS: &str = "/vendors/tokovoucher/operators";
 const TOKOVOUCHER_JENIS: &str = "/vendors/tokovoucher/jenis";
 const TOKOVOUCHER_PRODUCTS: &str = "/vendors/tokovoucher/products";
 const TOKOVOUCHER_SEARCH: &str = "/vendors/tokovoucher/search";
+const TOKOVOUCHER_BALANCE: &str = "/vendors/tokovoucher/balance";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
@@ -108,6 +109,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_JENIS
         | TOKOVOUCHER_PRODUCTS
         | TOKOVOUCHER_SEARCH
+        | TOKOVOUCHER_BALANCE
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -171,6 +173,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_JENIS, M::GET),
         route(TOKOVOUCHER_PRODUCTS, M::GET),
         route(TOKOVOUCHER_SEARCH, M::GET),
+        route(TOKOVOUCHER_BALANCE, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -3458,6 +3461,11 @@ mod tests {
         check_tokovoucher_read("/vendors/tokovoucher/search", Some("kode=SKU%2B42%26X")).await;
     }
 
+    #[tokio::test]
+    async fn tokovoucher_balance_requires_manage_vendors_and_preserves_zero_balance() {
+        check_tokovoucher_read("/vendors/tokovoucher/balance", None).await;
+    }
+
     async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
         let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3486,6 +3494,9 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == TOKOVOUCHER_BALANCE {
+                            return Json(json!({"success":true,"balance":0,"memberCode":"AB***YZ"}));
+                        }
                         if large_list {
                             let product = json!({"id":"synthetic-product","name":"x".repeat(128)});
                             return Json(json!({"success":true,"data":vec![product; 8192],"total":8192}));
@@ -3535,7 +3546,12 @@ mod tests {
         let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if large_list {
+        if path == TOKOVOUCHER_BALANCE {
+            assert_eq!(
+                response,
+                json!({"success":true,"balance":0,"memberCode":"AB***YZ"})
+            );
+        } else if large_list {
             assert_eq!(response["success"], true);
             assert_eq!(response["total"], 8192);
             assert_eq!(response["data"][8191]["id"], "synthetic-product");
