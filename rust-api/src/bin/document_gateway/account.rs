@@ -50,6 +50,7 @@ const TOKOVOUCHER_JENIS: &str = "/vendors/tokovoucher/jenis";
 const TOKOVOUCHER_PRODUCTS: &str = "/vendors/tokovoucher/products";
 const TOKOVOUCHER_SEARCH: &str = "/vendors/tokovoucher/search";
 const TOKOVOUCHER_BALANCE: &str = "/vendors/tokovoucher/balance";
+const TOKOVOUCHER_INTERNAL_PURCHASES: &str = "/vendors/tokovoucher/internal-purchases";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
@@ -110,6 +111,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_PRODUCTS
         | TOKOVOUCHER_SEARCH
         | TOKOVOUCHER_BALANCE
+        | TOKOVOUCHER_INTERNAL_PURCHASES
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -174,6 +176,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_PRODUCTS, M::GET),
         route(TOKOVOUCHER_SEARCH, M::GET),
         route(TOKOVOUCHER_BALANCE, M::GET),
+        route(TOKOVOUCHER_INTERNAL_PURCHASES, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -774,7 +777,10 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             Ok(upstream)
                 if matches!(
                     route.path,
-                    SLIDER_ADMIN_ARCHIVED | TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH
+                    SLIDER_ADMIN_ARCHIVED
+                        | TOKOVOUCHER_PRODUCTS
+                        | TOKOVOUCHER_SEARCH
+                        | TOKOVOUCHER_INTERNAL_PURCHASES
                 ) && upstream.status() == StatusCode::OK =>
             {
                 stream_json_list(upstream)
@@ -3466,6 +3472,11 @@ mod tests {
         check_tokovoucher_read("/vendors/tokovoucher/balance", None).await;
     }
 
+    #[tokio::test]
+    async fn tokovoucher_internal_purchases_requires_manage_vendors_and_forwards_limit() {
+        check_tokovoucher_read("/vendors/tokovoucher/internal-purchases", Some("limit=7")).await;
+    }
+
     async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
         let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3494,6 +3505,10 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == TOKOVOUCHER_INTERNAL_PURCHASES {
+                            let row = json!({"referenceId":"history-1","message":"x".repeat(160_000)});
+                            return Json(json!({"success":true,"data":vec![row; 7]}));
+                        }
                         if path == TOKOVOUCHER_BALANCE {
                             return Json(json!({"success":true,"balance":0,"memberCode":"AB***YZ"}));
                         }
@@ -3546,7 +3561,14 @@ mod tests {
         let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if path == TOKOVOUCHER_BALANCE {
+        if path == TOKOVOUCHER_INTERNAL_PURCHASES {
+            assert_eq!(response["success"], true);
+            assert_eq!(response["data"][0]["referenceId"], "history-1");
+            assert_eq!(
+                response["data"][6]["message"].as_str().unwrap().len(),
+                160_000
+            );
+        } else if path == TOKOVOUCHER_BALANCE {
             assert_eq!(
                 response,
                 json!({"success":true,"balance":0,"memberCode":"AB***YZ"})
