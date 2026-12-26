@@ -59,6 +59,7 @@ jobs:
         working-directory: rust-api
         run: |
           cargo test --locked --bin document_gateway digiflazz_sync_settings_requires_manage_vendors_and_forwards_query
+          cargo test --locked --bin document_gateway digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit
           cargo test --locked --bin document_gateway tokovoucher_categories_requires_manage_vendors_and_forwards_response
           cargo test --locked --bin document_gateway tokovoucher_operators_requires_manage_vendors_and_forwards_category_id
           cargo test --locked --bin document_gateway tokovoucher_jenis_requires_manage_vendors_and_forwards_operator_id

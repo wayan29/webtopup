@@ -40,6 +40,7 @@ const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/opera
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
+const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
@@ -105,6 +106,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SYNC_SETTINGS
+        | DIGIFLAZZ_INTERNAL_PURCHASES
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
         | TOKOVOUCHER_JENIS
@@ -170,6 +172,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
+        route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
         route(TOKOVOUCHER_OPERATORS, M::GET),
         route(TOKOVOUCHER_JENIS, M::GET),
@@ -778,6 +781,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 if matches!(
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
+                        | DIGIFLAZZ_INTERNAL_PURCHASES
                         | TOKOVOUCHER_PRODUCTS
                         | TOKOVOUCHER_SEARCH
                         | TOKOVOUCHER_INTERNAL_PURCHASES
@@ -3443,42 +3447,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit() {
+        check_vendor_read("/vendors/digiflazz/internal-purchases", Some("limit=7")).await;
+    }
+
+    #[tokio::test]
     async fn tokovoucher_categories_requires_manage_vendors_and_forwards_response() {
-        check_tokovoucher_read("/vendors/tokovoucher/categories", None).await;
+        check_vendor_read("/vendors/tokovoucher/categories", None).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_operators_requires_manage_vendors_and_forwards_category_id() {
-        check_tokovoucher_read("/vendors/tokovoucher/operators", Some("categoryId=42")).await;
+        check_vendor_read("/vendors/tokovoucher/operators", Some("categoryId=42")).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_jenis_requires_manage_vendors_and_forwards_operator_id() {
-        check_tokovoucher_read("/vendors/tokovoucher/jenis", Some("operatorId=73")).await;
+        check_vendor_read("/vendors/tokovoucher/jenis", Some("operatorId=73")).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_products_requires_manage_vendors_and_forwards_jenis_id() {
-        check_tokovoucher_read("/vendors/tokovoucher/products", Some("jenisId=95")).await;
+        check_vendor_read("/vendors/tokovoucher/products", Some("jenisId=95")).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_search_requires_manage_vendors_and_forwards_kode() {
-        check_tokovoucher_read("/vendors/tokovoucher/search", Some("kode=SKU%2B42%26X")).await;
+        check_vendor_read("/vendors/tokovoucher/search", Some("kode=SKU%2B42%26X")).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_balance_requires_manage_vendors_and_preserves_zero_balance() {
-        check_tokovoucher_read("/vendors/tokovoucher/balance", None).await;
+        check_vendor_read("/vendors/tokovoucher/balance", None).await;
     }
 
     #[tokio::test]
     async fn tokovoucher_internal_purchases_requires_manage_vendors_and_forwards_limit() {
-        check_tokovoucher_read("/vendors/tokovoucher/internal-purchases", Some("limit=7")).await;
+        check_vendor_read("/vendors/tokovoucher/internal-purchases", Some("limit=7")).await;
     }
 
-    async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
-        let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
+    async fn check_vendor_read(path: &'static str, query: Option<&'static str>) {
+        let large_list = matches!(
+            path,
+            DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH
+        );
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3505,7 +3517,7 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
-                        if path == TOKOVOUCHER_INTERNAL_PURCHASES {
+                        if matches!(path, DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_INTERNAL_PURCHASES) {
                             let row = json!({"referenceId":"history-1","message":"x".repeat(160_000)});
                             return Json(json!({"success":true,"data":vec![row; 7]}));
                         }
@@ -3524,12 +3536,8 @@ mod tests {
         let config = Config(Arc::new(Settings {
             upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
             origins: vec!["https://example.test".into()],
-            limiter: limit::Limiter::new(
-                "redis://127.0.0.1:1",
-                "tokovoucher-categories-test".into(),
-                50,
-            )
-            .unwrap(),
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "vendor-read-test".into(), 50)
+                .unwrap(),
             secure: true,
             trust_local_proxy: false,
             step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
@@ -3561,7 +3569,10 @@ mod tests {
         let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if path == TOKOVOUCHER_INTERNAL_PURCHASES {
+        if matches!(
+            path,
+            DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_INTERNAL_PURCHASES
+        ) {
             assert_eq!(response["success"], true);
             assert_eq!(response["data"][0]["referenceId"], "history-1");
             assert_eq!(
@@ -3594,6 +3605,14 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         edge_task.abort();
         source_task.abort();
+    }
+
+    #[test]
+    fn digiflazz_internal_purchases_requires_manage_vendors() {
+        assert_eq!(
+            list_permission(DIGIFLAZZ_INTERNAL_PURCHASES),
+            Some("manageVendors")
+        );
     }
 
     #[test]
