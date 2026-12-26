@@ -45,6 +45,7 @@ const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
 const TOKOVOUCHER_CATEGORIES: &str = "/vendors/tokovoucher/categories";
+const TOKOVOUCHER_OPERATORS: &str = "/vendors/tokovoucher/operators";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
@@ -100,6 +101,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SYNC_SETTINGS
         | TOKOVOUCHER_CATEGORIES
+        | TOKOVOUCHER_OPERATORS
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -159,6 +161,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
+        route(TOKOVOUCHER_OPERATORS, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -3420,6 +3423,15 @@ mod tests {
 
     #[tokio::test]
     async fn tokovoucher_categories_requires_manage_vendors_and_forwards_response() {
+        check_tokovoucher_read("/vendors/tokovoucher/categories", None).await;
+    }
+
+    #[tokio::test]
+    async fn tokovoucher_operators_requires_manage_vendors_and_forwards_category_id() {
+        check_tokovoucher_read("/vendors/tokovoucher/operators", Some("categoryId=42")).await;
+    }
+
+    async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3427,9 +3439,9 @@ mod tests {
         let app = Router::new()
             .route(
                 "/v2/internal/auth/admit",
-                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
-                    assert_eq!(body["path"], TOKOVOUCHER_CATEGORIES);
+                    assert_eq!(body["path"], path);
                     let permissions = if headers[header::AUTHORIZATION] == "Bearer vendors" {
                         vec!["manageVendors"]
                     } else {
@@ -3439,13 +3451,13 @@ mod tests {
                 }),
             )
             .route(
-                "/v2/vendors/tokovoucher/categories",
+                &format!("/v2{path}"),
                 get(move |headers: HeaderMap, uri: axum::http::Uri| {
                     let seen = seen.clone();
                     async move {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
-                        assert!(uri.query().is_none());
+                        assert_eq!(uri.query(), query);
                         Json(json!({"success":true,"data":[{"id":"synthetic-category","name":"Synthetic"}]}))
                     }
                 }),
@@ -3475,23 +3487,20 @@ mod tests {
             .unwrap()
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("{base}{TOKOVOUCHER_CATEGORIES}");
-        let anonymous = client.get(&url).send().await.unwrap();
+        let mut url = reqwest::Url::parse(&format!("{base}{path}")).unwrap();
+        url.set_query(query);
+        let url = url.as_str();
+        let anonymous = client.get(url).send().await.unwrap();
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let denied = client
-            .get(&url)
+            .get(url)
             .bearer_auth("vendors-read-only")
             .send()
             .await
             .unwrap();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let allowed = client
-            .get(&url)
-            .bearer_auth("vendors")
-            .send()
-            .await
-            .unwrap();
+        let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         assert_eq!(
             allowed.json::<Value>().await.unwrap(),
@@ -3499,7 +3508,7 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let wrong_method = client
-            .post(&url)
+            .post(url)
             .bearer_auth("vendors")
             .send()
             .await
