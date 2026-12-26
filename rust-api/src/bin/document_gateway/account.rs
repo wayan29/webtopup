@@ -47,6 +47,7 @@ const SYSTEM_STATUS: &str = "/system/status";
 const TOKOVOUCHER_CATEGORIES: &str = "/vendors/tokovoucher/categories";
 const TOKOVOUCHER_OPERATORS: &str = "/vendors/tokovoucher/operators";
 const TOKOVOUCHER_JENIS: &str = "/vendors/tokovoucher/jenis";
+const TOKOVOUCHER_PRODUCTS: &str = "/vendors/tokovoucher/products";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
@@ -104,6 +105,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
         | TOKOVOUCHER_JENIS
+        | TOKOVOUCHER_PRODUCTS
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -165,6 +167,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_CATEGORIES, M::GET),
         route(TOKOVOUCHER_OPERATORS, M::GET),
         route(TOKOVOUCHER_JENIS, M::GET),
+        route(TOKOVOUCHER_PRODUCTS, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -339,9 +342,9 @@ fn invalid_admission() -> Response {
     )
 }
 
-// The archive can grow beyond the auth JSON limit. Stream only the trusted
-// snapshot body, never upstream cookies or cache directives.
-fn archived_snapshot(upstream: reqwest::Response) -> Response {
+// Lists can exceed the auth JSON limit. Stream only the trusted JSON body,
+// never upstream cookies or cache directives.
+fn stream_json_list(upstream: reqwest::Response) -> Response {
     if !single(upstream.headers(), "content-type").is_some_and(is_json) {
         return invalid_upstream();
     }
@@ -763,9 +766,10 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         }
         let mut response = match outbound.send().await {
             Ok(upstream)
-                if route.path == SLIDER_ADMIN_ARCHIVED && upstream.status() == StatusCode::OK =>
+                if matches!(route.path, SLIDER_ADMIN_ARCHIVED | TOKOVOUCHER_PRODUCTS)
+                    && upstream.status() == StatusCode::OK =>
             {
-                archived_snapshot(upstream)
+                stream_json_list(upstream)
             }
             Ok(upstream) => {
                 if let Some(action) = rotation {
@@ -3439,6 +3443,11 @@ mod tests {
         check_tokovoucher_read("/vendors/tokovoucher/jenis", Some("operatorId=73")).await;
     }
 
+    #[tokio::test]
+    async fn tokovoucher_products_requires_manage_vendors_and_forwards_jenis_id() {
+        check_tokovoucher_read("/vendors/tokovoucher/products", Some("jenisId=95")).await;
+    }
+
     async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
@@ -3466,6 +3475,10 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == "/vendors/tokovoucher/products" {
+                            let product = json!({"id":"synthetic-product","name":"x".repeat(128)});
+                            return Json(json!({"success":true,"data":vec![product; 8192]}));
+                        }
                         Json(json!({"success":true,"data":[{"id":"synthetic-category","name":"Synthetic"}]}))
                     }
                 }),
@@ -3510,10 +3523,16 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let allowed = client.get(url).bearer_auth("vendors").send().await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
-        assert_eq!(
-            allowed.json::<Value>().await.unwrap(),
-            json!({"success":true,"data":[{"id":"synthetic-category","name":"Synthetic"}]})
-        );
+        let response = allowed.json::<Value>().await.unwrap();
+        if path == "/vendors/tokovoucher/products" {
+            assert_eq!(response["success"], true);
+            assert_eq!(response["data"][8191]["id"], "synthetic-product");
+        } else {
+            assert_eq!(
+                response,
+                json!({"success":true,"data":[{"id":"synthetic-category","name":"Synthetic"}]})
+            );
+        }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let wrong_method = client
             .post(url)
