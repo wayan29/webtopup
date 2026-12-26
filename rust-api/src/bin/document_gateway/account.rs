@@ -46,6 +46,7 @@ const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
 const TOKOVOUCHER_CATEGORIES: &str = "/vendors/tokovoucher/categories";
 const TOKOVOUCHER_OPERATORS: &str = "/vendors/tokovoucher/operators";
+const TOKOVOUCHER_JENIS: &str = "/vendors/tokovoucher/jenis";
 const USER_DETAIL: &str = "/users/{id}";
 const USERS_ADMIN_LIST: &str = "/users";
 const POINTS_HISTORY: &str = "/points/history";
@@ -102,6 +103,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | DIGIFLAZZ_SYNC_SETTINGS
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
+        | TOKOVOUCHER_JENIS
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -162,6 +164,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
         route(TOKOVOUCHER_OPERATORS, M::GET),
+        route(TOKOVOUCHER_JENIS, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -3429,6 +3432,11 @@ mod tests {
     #[tokio::test]
     async fn tokovoucher_operators_requires_manage_vendors_and_forwards_category_id() {
         check_tokovoucher_read("/vendors/tokovoucher/operators", Some("categoryId=42")).await;
+    }
+
+    #[tokio::test]
+    async fn tokovoucher_jenis_requires_manage_vendors_and_forwards_operator_id() {
+        check_tokovoucher_read("/vendors/tokovoucher/jenis", Some("operatorId=73")).await;
     }
 
     async fn check_tokovoucher_read(path: &'static str, query: Option<&'static str>) {
