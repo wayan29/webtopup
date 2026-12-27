@@ -272,6 +272,11 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
             ),
         );
     }
+    // Keep the bulk mutation path out of the dynamic setting reader.
+    router = router.route(
+        "/settings/admin/update",
+        axum::routing::get(super::super::api_not_found),
+    );
     provider_callback::routes(checkout::routes(router))
 }
 
@@ -4397,9 +4402,14 @@ mod tests {
             .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert_eq!(body["method"], "GET");
                 let bearer = headers[header::AUTHORIZATION].to_str().unwrap();
-                let expected = if bearer.starts_with("Bearer detail-") { SETTING_DETAIL } else { "/settings/admin/all" };
+                let (expected, permission) = match bearer {
+                    "Bearer settings" => ("/settings/admin/all", "manageSettings"),
+                    "Bearer viewer" => ("/settings/admin/all", "viewSettings"),
+                    "Bearer detail-settings" => (SETTING_DETAIL, "manageSettings"),
+                    "Bearer detail-viewer" => (SETTING_DETAIL, "viewSettings"),
+                    _ => panic!("unexpected admission"),
+                };
                 assert_eq!(body["path"], expected);
-                let permission = if matches!(bearer, "Bearer settings" | "Bearer detail-settings") { "manageSettings" } else { "viewSettings" };
                 Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
             }))
             .route("/v2/settings/admin/{key}", get(move |request: Request| {
@@ -4458,6 +4468,14 @@ mod tests {
             response.json::<Value>().await.unwrap(),
             json!({"siteName":"Store","revision":7})
         );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let update = client
+            .get(format!("{base}/settings/admin/update?lang=id"))
+            .bearer_auth("detail-settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(update.status(), StatusCode::NOT_FOUND);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let url = format!("{base}/settings/admin/maintenanceMode?lang=id");
         let anonymous = client.get(&url).send().await.unwrap();
