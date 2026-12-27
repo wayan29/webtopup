@@ -60,7 +60,8 @@ const TOKOVOUCHER_BALANCE: &str = "/vendors/tokovoucher/balance";
 const TOKOVOUCHER_INTERNAL_PURCHASES: &str = "/vendors/tokovoucher/internal-purchases";
 const USER_DETAIL: &str = "/users/{id}";
 const USER_BALANCE_ADJUSTMENTS: &str = "/users/{id}/balance-adjustments";
-const USERS_ADMIN_LIST: &str = "/users";
+const USERS_LIST: &str = "/users";
+const USERS_ADMIN_LIST: &str = "/users/admin/list";
 const POINTS_HISTORY: &str = "/points/history";
 const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
 const SLIDER_ADMIN_ARCHIVED: &str = "/sliders/admin/archived";
@@ -100,7 +101,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PRODUCT_TYPE_DETAIL => Some("viewProducts"),
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
-        USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_ADMIN_LIST => Some("viewUsers"),
+        USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
         TEAM_ADMIN_AUDIT_LOGS | TEAM_AUDIT_LOGS | TEAM_LOGIN_LOGS | TEAM_LOGIN_LOGS_ALL => {
@@ -224,6 +225,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/users/me/balance-history", M::GET),
         route(USER_DETAIL, M::GET),
         route(USER_BALANCE_ADJUSTMENTS, M::GET),
+        route(USERS_LIST, M::GET),
         route(USERS_ADMIN_LIST, M::GET),
         route(POINTS_HISTORY, M::GET),
         route("/users/me/password", M::PUT),
@@ -3076,23 +3078,34 @@ mod tests {
 
     #[tokio::test]
     async fn users_admin_list_requires_view_users_and_forwards_query() {
-        const USERS_LIST: &str = "/users";
+        for path in ["/users", "/users/admin/list"] {
+            check_users_list(path).await;
+        }
+    }
+
+    async fn check_users_list(path: &'static str) {
+        const QUERY: &str = "page=2&limit=1&sortBy=name&sortOrder=asc&search=a%2Bb%40example.test&level=basic&status=active";
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", upstream.local_addr().unwrap());
         let app = Router::new()
-            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
-                assert_eq!(body["path"], USERS_LIST);
-                let permissions = if headers[header::AUTHORIZATION] == "Bearer users-view" { vec!["viewUsers"] } else { vec!["viewDashboard"] };
+            .route("/v2/internal/auth/admit", post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["path"], path);
+                let permissions = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                    "Bearer users-view" => vec!["viewUsers"],
+                    "Bearer users-manage" => vec!["manageUsers"],
+                    _ => vec!["viewDashboard"],
+                };
                 Json(json!({"user":{"id":ACTOR,"email":"admin@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
             }))
-            .route("/v2/users", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+            .route(&format!("/v2{path}"), get(move |headers: HeaderMap, uri: axum::http::Uri| {
                 let seen = seen.clone();
                 async move {
                     seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     assert_eq!(headers["x-webtopup-user-id"], ACTOR);
-                    assert_eq!(uri.query(), Some("page=2&limit=1&search=synthetic"));
+                    assert_eq!(headers["x-webtopup-session-id"], SID);
+                    assert_eq!(uri.query(), Some(QUERY));
                     Json(json!({"users":[{"id":"synthetic-user","name":"Synthetic","email":"synthetic@example.test","level":"basic","balance":0,"points":0,"active":true,"memberCode":"SYNTH","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","apiKeyConfigured":false}],"currentPage":2,"totalPages":1,"totalUsers":1,"pageSize":1,"summary":{"totalMembers":1,"activeMembers":1,"inactiveMembers":0,"totalBalance":0}}))
                 }
             }));
@@ -3117,33 +3130,34 @@ mod tests {
             .unwrap()
         });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{path}?{QUERY}");
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let denied = client
-            .get(format!("{base}/users?page=2&limit=1&search=synthetic"))
+            .get(&url)
             .bearer_auth("users-no-view")
             .send()
             .await
             .unwrap();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let allowed = client
-            .get(format!("{base}/users?page=2&limit=1&search=synthetic"))
-            .bearer_auth("users-view")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(allowed.status(), StatusCode::OK);
-        let body = allowed.json::<Value>().await.unwrap();
-        assert_eq!(body["users"][0]["id"], "synthetic-user");
-        assert_eq!(body["totalUsers"], 1);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for token in ["users-view", "users-manage"] {
+            let allowed = client.get(&url).bearer_auth(token).send().await.unwrap();
+            assert_eq!(allowed.status(), StatusCode::OK);
+            let body = allowed.json::<Value>().await.unwrap();
+            assert_eq!(body["users"][0]["id"], "synthetic-user");
+            assert_eq!(body["currentPage"], 2);
+            assert_eq!(body["totalUsers"], 1);
+            assert_eq!(body["summary"]["totalBalance"], 0);
+        }
         let method_not_allowed = client
-            .post(format!("{base}/users?page=2&limit=1&search=synthetic"))
+            .post(&url)
             .bearer_auth("users-view")
             .send()
             .await
             .unwrap();
         assert_eq!(method_not_allowed.status(), StatusCode::NOT_FOUND);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         edge_task.abort();
         source_task.abort();
     }
