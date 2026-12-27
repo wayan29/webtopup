@@ -41,6 +41,7 @@ const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/p
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
+const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_BALANCE: &str = "/vendors/digiflazz/balance";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
@@ -109,6 +110,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VALIDATION_TAXONOMY_CATEGORIES
         | VALIDATION_TAXONOMY_OPERATORS
         | VALIDATION_TAXONOMY_PRODUCT_TYPES
+        | SETTING_DETAIL
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
@@ -237,6 +239,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route("/dashboard/ops-snapshot", M::GET),
         route("/rewards/admin/all", M::GET),
         route("/settings/admin/all", M::GET),
+        route(SETTING_DETAIL, M::GET),
         route("/points/stats", M::GET),
         route("/points/settings", M::GET),
         route("/vouchers", M::GET),
@@ -4392,11 +4395,29 @@ mod tests {
         let origin = format!("http://{}", upstream.local_addr().unwrap());
         let app = Router::new()
             .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
-                assert_eq!(body["path"], "/settings/admin/all");
-                let permission = if headers[header::AUTHORIZATION] == "Bearer settings" { "manageSettings" } else { "viewSettings" };
+                assert_eq!(body["method"], "GET");
+                let bearer = headers[header::AUTHORIZATION].to_str().unwrap();
+                let expected = if bearer.starts_with("Bearer detail-") { SETTING_DETAIL } else { "/settings/admin/all" };
+                assert_eq!(body["path"], expected);
+                let permission = if matches!(bearer, "Bearer settings" | "Bearer detail-settings") { "manageSettings" } else { "viewSettings" };
                 Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
             }))
-            .route("/v2/settings/admin/all", get(move |headers: HeaderMap| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(headers["x-webtopup-user-id"], ACTOR); Json(json!({"siteName":"Store","revision":7})) } }));
+            .route("/v2/settings/admin/{key}", get(move |request: Request| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(request.headers()["x-webtopup-session-id"], SID);
+                    match request.uri().path() {
+                        "/v2/settings/admin/all" => Json(json!({"siteName":"Store","revision":7})).into_response(),
+                        "/v2/settings/admin/maintenanceMode" => {
+                            assert_eq!(request.uri().query(), Some("lang=id"));
+                            Json(json!({"key":"maintenanceMode","value":false,"revision":7})).into_response()
+                        }
+                        _ => message(StatusCode::NOT_FOUND, "Setting not found"),
+                    }
+                }
+            }));
         let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
         let config = Config(Arc::new(Settings {
             upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
@@ -4438,6 +4459,44 @@ mod tests {
             json!({"siteName":"Store","revision":7})
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let url = format!("{base}/settings/admin/maintenanceMode?lang=id");
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let denied = client
+            .get(&url)
+            .bearer_auth("detail-viewer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let head = client
+            .head(&url)
+            .bearer_auth("detail-settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let detail = client
+            .get(&url)
+            .bearer_auth("detail-settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        assert_eq!(detail.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            detail.json::<Value>().await.unwrap(),
+            json!({"key":"maintenanceMode","value":false,"revision":7})
+        );
+        let reserved = client
+            .get(format!("{base}/settings/admin/__site_config_revision__"))
+            .bearer_auth("detail-settings")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reserved.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         edge_task.abort();
         source_task.abort();
     }

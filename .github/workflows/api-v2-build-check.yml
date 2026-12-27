@@ -83,4 +83,5 @@ jobs:
           cargo test --locked --bin document_gateway admin_user_detail_requires_view_users_and_returns_only_projection
           cargo test --locked --bin document_gateway user_balance_adjustments_requires_view_users_and_forwards_member_and_limit
           cargo test --locked --bin document_gateway users_admin_list_requires_view_users_and_forwards_query
+          cargo test --locked --bin document_gateway admin_settings_require_manage_settings_permission
           cargo test --locked --bin document_gateway slider_admin_all_requires_manage_settings_and_signs_capability
