@@ -43,6 +43,7 @@ const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
+const VENDOR_LIST: &str = "/vendors";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
@@ -118,6 +119,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_SEARCH
         | TOKOVOUCHER_BALANCE
         | TOKOVOUCHER_INTERNAL_PURCHASES
+        | VENDOR_LIST
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -186,6 +188,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_SEARCH, M::GET),
         route(TOKOVOUCHER_BALANCE, M::GET),
         route(TOKOVOUCHER_INTERNAL_PURCHASES, M::GET),
+        route(VENDOR_LIST, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -373,6 +376,84 @@ fn stream_json_list(upstream: reqwest::Response) -> Response {
     });
     let body = axum::body::Body::from_stream(chunks);
     no_store(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+// Deserialize only list metadata. The edit form's private configuration is
+// skipped by serde, never stored in the response or forwarded to the client.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VendorSummary {
+    #[serde(rename = "_id")]
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slug: Option<String>,
+    low_balance_threshold: i64,
+    status: bool,
+    created_at: String,
+    updated_at: String,
+    #[serde(rename = "__v")]
+    version: i64,
+    #[serde(default, deserialize_with = "vendor_origin")]
+    api_base_url: String,
+    #[serde(skip_deserializing)]
+    config: serde_json::Map<String, Value>,
+}
+
+fn vendor_origin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?
+        .and_then(|raw| url::Url::parse(&raw).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default())
+}
+
+async fn vendor_list_response(mut upstream: reqwest::Response) -> Response {
+    if !single(upstream.headers(), "content-type").is_some_and(is_json) {
+        return invalid_upstream();
+    }
+    // Bound queued input while letting serde skip configs larger than MAX_BODY.
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(2);
+    let parsed = tokio::task::spawn_blocking(move || {
+        struct Chunks {
+            rx: tokio::sync::mpsc::Receiver<axum::body::Bytes>,
+            current: axum::body::Bytes,
+        }
+        impl std::io::Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                while self.current.is_empty() {
+                    let Some(chunk) = self.rx.blocking_recv() else {
+                        return Ok(0);
+                    };
+                    self.current = chunk;
+                }
+                let n = buf.len().min(self.current.len());
+                buf[..n].copy_from_slice(&self.current.split_to(n));
+                Ok(n)
+            }
+        }
+        let reader = Chunks {
+            rx,
+            current: Default::default(),
+        };
+        serde_json::from_reader::<_, Vec<VendorSummary>>(std::io::BufReader::new(reader))
+    });
+    loop {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) => {
+                if tx.send(chunk).await.is_err() {
+                    return invalid_upstream();
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return invalid_upstream(),
+        }
+    }
+    drop(tx);
+    match parsed.await {
+        Ok(Ok(rows)) => no_store(Json(rows).into_response()),
+        _ => invalid_upstream(),
+    }
 }
 
 pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> {
@@ -811,6 +892,8 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         && !single(upstream.headers(), "content-type").is_some_and(is_json)
                     {
                         message(status, "Invalid request")
+                    } else if route.path == VENDOR_LIST && status.is_success() {
+                        vendor_list_response(upstream).await
                     } else {
                         match read_json(upstream).await {
                             Some(value) => reply(status, value),
@@ -3456,6 +3539,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vendor_list_requires_manage_vendors_and_hides_credentials() {
+        check_vendor_read("/vendors", Some("page=2&limit=5")).await;
+    }
+
+    #[tokio::test]
     async fn digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit() {
         check_vendor_read("/vendors/digiflazz/internal-purchases", Some("limit=7")).await;
     }
@@ -3554,6 +3642,16 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == VENDOR_LIST {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            return Json(json!([{
+                                "_id": "vendor-1", "name": "Fixture", "status": false,
+                                "lowBalanceThreshold": 0, "token": "private",
+                                "createdAt": "2026-01-01", "updatedAt": "2026-01-02", "__v": 0,
+                                "config": {"apiKey": "private", "nested": {"secret": "x".repeat(MAX_BODY + 1)}},
+                                "apiBaseUrl": "https://user:private@example.test/private?key=private"
+                            }]));
+                        }
                         if matches!(path, IRS_SELLER_LIST | DIGIFLAZZ_SELLER_LIST) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let row = json!({"status":"pending","message":"x".repeat(11_000)});
@@ -3632,6 +3730,15 @@ mod tests {
             assert_eq!(
                 response["data"][6]["message"].as_str().unwrap().len(),
                 160_000
+            );
+        } else if path == VENDOR_LIST {
+            assert_eq!(
+                response,
+                json!([{
+                    "_id": "vendor-1", "name": "Fixture", "status": false,
+                    "createdAt": "2026-01-01", "updatedAt": "2026-01-02", "__v": 0,
+                    "lowBalanceThreshold": 0, "config": {}, "apiBaseUrl": "https://example.test"
+                }])
             );
         } else if path == IRS_SELLER_LIST {
             assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
