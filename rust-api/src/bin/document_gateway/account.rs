@@ -42,6 +42,7 @@ const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
+const DIGIFLAZZ_BALANCE: &str = "/vendors/digiflazz/balance";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
 const VENDOR_LIST: &str = "/vendors";
 const VENDOR_DETAIL: &str = "/vendors/{id}";
@@ -112,6 +113,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SYNC_SETTINGS
+        | DIGIFLAZZ_BALANCE
         | DIGIFLAZZ_INTERNAL_PURCHASES
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
@@ -182,6 +184,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
+        route(DIGIFLAZZ_BALANCE, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
         route(TOKOVOUCHER_CATEGORIES, M::GET),
         route(TOKOVOUCHER_OPERATORS, M::GET),
@@ -3589,6 +3592,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_balance_requires_manage_vendors_and_preserves_zero_balance() {
+        check_vendor_read("/vendors/digiflazz/balance", None).await;
+    }
+
+    #[tokio::test]
     async fn tokovoucher_balance_requires_manage_vendors_and_preserves_zero_balance() {
         check_vendor_read("/vendors/tokovoucher/balance", None).await;
     }
@@ -3631,6 +3639,11 @@ mod tests {
         insufficient: &'static str,
     ) {
         let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
+        let balance_field = match path {
+            DIGIFLAZZ_BALANCE => Some("username"),
+            TOKOVOUCHER_BALANCE => Some("memberCode"),
+            _ => None,
+        };
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3685,8 +3698,9 @@ mod tests {
                             let row = json!({"referenceId":"history-1","message":"x".repeat(160_000)});
                             return Json(json!({"success":true,"data":vec![row; 7]}));
                         }
-                        if path == TOKOVOUCHER_BALANCE {
-                            return Json(json!({"success":true,"balance":0,"memberCode":"AB***YZ"}));
+                        if let Some(field) = balance_field {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            return Json(json!({"success":true,"balance":0,(field):"AB***YZ"}));
                         }
                         if large_list {
                             let product = json!({"id":"synthetic-product","name":"x".repeat(128)});
@@ -3767,6 +3781,11 @@ mod tests {
             assert_eq!(response["meta"]["page"], 2);
             assert_eq!(response["summary"]["amountTotal"], 0);
             assert_eq!(response["items"][99]["status"], "pending");
+        } else if path == DIGIFLAZZ_BALANCE {
+            assert_eq!(
+                response,
+                json!({"success":true,"balance":0,"username":"AB***YZ"})
+            );
         } else if path == TOKOVOUCHER_BALANCE {
             assert_eq!(
                 response,
