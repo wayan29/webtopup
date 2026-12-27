@@ -44,6 +44,7 @@ const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
 const VENDOR_LIST: &str = "/vendors";
+const VENDOR_DETAIL: &str = "/vendors/{id}";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
@@ -120,6 +121,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_BALANCE
         | TOKOVOUCHER_INTERNAL_PURCHASES
         | VENDOR_LIST
+        | VENDOR_DETAIL
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -189,6 +191,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_BALANCE, M::GET),
         route(TOKOVOUCHER_INTERNAL_PURCHASES, M::GET),
         route(VENDOR_LIST, M::GET),
+        route(VENDOR_DETAIL, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -378,7 +381,7 @@ fn stream_json_list(upstream: reqwest::Response) -> Response {
     no_store(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
-// Deserialize only list metadata. The edit form's private configuration is
+// Deserialize only vendor metadata. The edit form's private configuration is
 // skipped by serde, never stored in the response or forwarded to the client.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -408,7 +411,10 @@ fn vendor_origin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Er
         .unwrap_or_default())
 }
 
-async fn vendor_list_response(mut upstream: reqwest::Response) -> Response {
+async fn vendor_response<T>(mut upstream: reqwest::Response) -> Response
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + Send + 'static,
+{
     if !single(upstream.headers(), "content-type").is_some_and(is_json) {
         return invalid_upstream();
     }
@@ -436,7 +442,7 @@ async fn vendor_list_response(mut upstream: reqwest::Response) -> Response {
             rx,
             current: Default::default(),
         };
-        serde_json::from_reader::<_, Vec<VendorSummary>>(std::io::BufReader::new(reader))
+        serde_json::from_reader::<_, T>(std::io::BufReader::new(reader))
     });
     loop {
         match upstream.chunk().await {
@@ -893,7 +899,9 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     {
                         message(status, "Invalid request")
                     } else if route.path == VENDOR_LIST && status.is_success() {
-                        vendor_list_response(upstream).await
+                        vendor_response::<Vec<VendorSummary>>(upstream).await
+                    } else if route.path == VENDOR_DETAIL && status.is_success() {
+                        vendor_response::<VendorSummary>(upstream).await
                     } else {
                         match read_json(upstream).await {
                             Some(value) => reply(status, value),
@@ -3543,6 +3551,13 @@ mod tests {
         check_vendor_read("/vendors", Some("page=2&limit=5")).await;
     }
 
+    const DETAIL_PATH: &str = "/vendors/6cb97ab4-a051-4467-ac00-e69d5d593622";
+
+    #[tokio::test]
+    async fn vendor_detail_requires_manage_vendors_and_hides_credentials() {
+        check_vendor_read(DETAIL_PATH, Some("lang=id")).await;
+    }
+
     #[tokio::test]
     async fn digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit() {
         check_vendor_read("/vendors/digiflazz/internal-purchases", Some("limit=7")).await;
@@ -3625,7 +3640,8 @@ mod tests {
                 "/v2/internal/auth/admit",
                 post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
-                    assert_eq!(body["path"], path);
+                    let expected_path = if path == DETAIL_PATH { VENDOR_DETAIL } else { path };
+                    assert_eq!(body["path"], expected_path);
                     let permissions = if headers[header::AUTHORIZATION] == "Bearer admitted" {
                         vec![required]
                     } else {
@@ -3642,15 +3658,16 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
-                        if path == VENDOR_LIST {
+                        if matches!(path, VENDOR_LIST | DETAIL_PATH) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
-                            return Json(json!([{
+                            let vendor = json!({
                                 "_id": "vendor-1", "name": "Fixture", "status": false,
                                 "lowBalanceThreshold": 0, "token": "private",
                                 "createdAt": "2026-01-01", "updatedAt": "2026-01-02", "__v": 0,
                                 "config": {"apiKey": "private", "nested": {"secret": "x".repeat(MAX_BODY + 1)}},
                                 "apiBaseUrl": "https://user:private@example.test/private?key=private"
-                            }]));
+                            });
+                            return Json(if path == VENDOR_LIST { json!([vendor]) } else { vendor });
                         }
                         if matches!(path, IRS_SELLER_LIST | DIGIFLAZZ_SELLER_LIST) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
@@ -3731,15 +3748,17 @@ mod tests {
                 response["data"][6]["message"].as_str().unwrap().len(),
                 160_000
             );
-        } else if path == VENDOR_LIST {
-            assert_eq!(
-                response,
-                json!([{
-                    "_id": "vendor-1", "name": "Fixture", "status": false,
-                    "createdAt": "2026-01-01", "updatedAt": "2026-01-02", "__v": 0,
-                    "lowBalanceThreshold": 0, "config": {}, "apiBaseUrl": "https://example.test"
-                }])
-            );
+        } else if matches!(path, VENDOR_LIST | DETAIL_PATH) {
+            let expected = json!({
+                "_id": "vendor-1", "name": "Fixture", "status": false,
+                "createdAt": "2026-01-01", "updatedAt": "2026-01-02", "__v": 0,
+                "lowBalanceThreshold": 0, "config": {}, "apiBaseUrl": "https://example.test"
+            });
+            if path == VENDOR_LIST {
+                assert_eq!(response, json!([expected]));
+            } else {
+                assert_eq!(response, expected);
+            }
         } else if path == IRS_SELLER_LIST {
             assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
             assert_eq!(response["items"][0]["refId"], "fixture-1");
