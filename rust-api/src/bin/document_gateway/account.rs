@@ -43,6 +43,7 @@ const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
+const VENDOR_LIST: &str = "/vendors";
 const VENDOR_HEALTH: &str = "/vendors/health";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
@@ -118,6 +119,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TOKOVOUCHER_SEARCH
         | TOKOVOUCHER_BALANCE
         | TOKOVOUCHER_INTERNAL_PURCHASES
+        | VENDOR_LIST
         | VENDOR_HEALTH
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
@@ -186,6 +188,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TOKOVOUCHER_SEARCH, M::GET),
         route(TOKOVOUCHER_BALANCE, M::GET),
         route(TOKOVOUCHER_INTERNAL_PURCHASES, M::GET),
+        route(VENDOR_LIST, M::GET),
         route(VENDOR_HEALTH, M::GET),
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
@@ -373,6 +376,42 @@ fn stream_json_list(upstream: reqwest::Response) -> Response {
     });
     let body = axum::body::Body::from_stream(chunks);
     no_store(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+// The upstream also serves the edit form and includes private configuration.
+fn vendor_list_response(mut value: Value) -> Response {
+    let Some(rows) = value.as_array_mut() else {
+        return invalid_upstream();
+    };
+    for row in rows {
+        let Some(item) = row.as_object_mut() else {
+            return invalid_upstream();
+        };
+        let origin = item
+            .get("apiBaseUrl")
+            .and_then(Value::as_str)
+            .and_then(|raw| url::Url::parse(raw).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        item.retain(|key, field| {
+            matches!(
+                key.as_str(),
+                "_id"
+                    | "name"
+                    | "slug"
+                    | "lowBalanceThreshold"
+                    | "status"
+                    | "createdAt"
+                    | "updatedAt"
+                    | "__v"
+            ) && !field.is_object()
+                && !field.is_array()
+        });
+        item.insert("config".into(), json!({}));
+        item.insert("apiBaseUrl".into(), Value::String(origin));
+    }
+    reply(StatusCode::OK, value)
 }
 
 pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> {
@@ -813,6 +852,9 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         message(status, "Invalid request")
                     } else {
                         match read_json(upstream).await {
+                            Some(value) if route.path == VENDOR_LIST && status.is_success() => {
+                                vendor_list_response(value)
+                            }
                             Some(value) => reply(status, value),
                             None => invalid_upstream(),
                         }
@@ -3456,6 +3498,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vendor_list_requires_manage_vendors_and_hides_credentials() {
+        check_vendor_read("/vendors", Some("page=2&limit=5")).await;
+    }
+
+    #[tokio::test]
     async fn digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit() {
         check_vendor_read("/vendors/digiflazz/internal-purchases", Some("limit=7")).await;
     }
@@ -3554,6 +3601,15 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == VENDOR_LIST {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            return Json(json!([{
+                                "_id": "vendor-1", "name": "Fixture", "status": false,
+                                "lowBalanceThreshold": 0, "token": "private",
+                                "config": {"apiKey": "private", "nested": {"secret": "private"}},
+                                "apiBaseUrl": "https://user:private@example.test/private?key=private"
+                            }]));
+                        }
                         if matches!(path, IRS_SELLER_LIST | DIGIFLAZZ_SELLER_LIST) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let row = json!({"status":"pending","message":"x".repeat(11_000)});
@@ -3632,6 +3688,14 @@ mod tests {
             assert_eq!(
                 response["data"][6]["message"].as_str().unwrap().len(),
                 160_000
+            );
+        } else if path == VENDOR_LIST {
+            assert_eq!(
+                response,
+                json!([{
+                    "_id": "vendor-1", "name": "Fixture", "status": false,
+                    "lowBalanceThreshold": 0, "config": {}, "apiBaseUrl": "https://example.test"
+                }])
             );
         } else if path == IRS_SELLER_LIST {
             assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
