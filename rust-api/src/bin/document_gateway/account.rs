@@ -789,6 +789,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
                         | DIGIFLAZZ_SELLER_LIST
+                        | IRS_SELLER_LIST
                         | DIGIFLAZZ_INTERNAL_PURCHASES
                         | TOKOVOUCHER_PRODUCTS
                         | TOKOVOUCHER_SEARCH
@@ -3553,13 +3554,16 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
-                        if path == IRS_SELLER_LIST {
-                            assert_eq!(headers["x-webtopup-session-id"], SID);
-                            return Json(json!({"items":[{"id":"synthetic-irs-1","refId":"fixture-1","status":"pending","message":"synthetic","requestIp":"203.0.113.4"}]}));
-                        }
-                        if path == DIGIFLAZZ_SELLER_LIST {
+                        if matches!(path, IRS_SELLER_LIST | DIGIFLAZZ_SELLER_LIST) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let row = json!({"status":"pending","message":"x".repeat(11_000)});
+                            if path == IRS_SELLER_LIST {
+                                let mut items = vec![row; 100];
+                                items[0]["id"] = json!("synthetic-irs-1");
+                                items[0]["refId"] = json!("fixture-1");
+                                items[99]["refId"] = json!("fixture-100");
+                                return Json(json!({"items":items}));
+                            }
                             return Json(json!({"items":vec![row;100],"meta":{"page":2,"limit":100,"total":200,"totalPages":2},"summary":{"pending":200,"amountTotal":0}}));
                         }
                         if matches!(path, DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_INTERNAL_PURCHASES) {
@@ -3632,6 +3636,7 @@ mod tests {
         } else if path == IRS_SELLER_LIST {
             assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
             assert_eq!(response["items"][0]["refId"], "fixture-1");
+            assert_eq!(response["items"][99]["refId"], "fixture-100");
         } else if path == DIGIFLAZZ_SELLER_LIST {
             assert_eq!(response["meta"]["page"], 2);
             assert_eq!(response["summary"]["amountTotal"], 0);
