@@ -69,6 +69,7 @@ jobs:
           cargo test --locked --bin document_gateway tokovoucher_jenis_requires_manage_vendors_and_forwards_operator_id
           cargo test --locked --bin document_gateway tokovoucher_products_requires_manage_vendors_and_forwards_jenis_id
           cargo test --locked --bin document_gateway tokovoucher_search_requires_manage_vendors_and_forwards_kode
+          cargo test --locked --bin document_gateway digiflazz_balance_requires_manage_vendors_and_preserves_zero_balance
           cargo test --locked --bin document_gateway tokovoucher_balance_requires_manage_vendors_and_preserves_zero_balance
           cargo test --locked --bin document_gateway tokovoucher_internal_purchases_requires_manage_vendors_and_forwards_limit
           cargo test --locked --bin document_gateway validation_taxonomy_operators_require_manage_settings_and_forward_query
