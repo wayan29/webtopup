@@ -967,6 +967,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | POINTS_TRANSACTIONS
                         | ADMIN_TRANSACTION_LIST
                         | ADMIN_STUCK_TRANSACTIONS
+                        | MANUAL_LIST
                         | DEPOSIT_ADMIN_ALL
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
@@ -3581,23 +3582,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_transactions_require_process_permission_and_forward_query() {
+    async fn manual_transactions_require_process_permission_forward_query_and_stream_large_lists() {
+        const QUERY: &str = "page=3&limit=100&status=pending&source=api&search=A%2BB%26C";
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", upstream.local_addr().unwrap());
         let app = Router::new()
             .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "GET");
                 assert_eq!(body["path"], "/transactions/manual");
                 let permission = if headers[header::AUTHORIZATION] == "Bearer manual" { "processManualTransaction" } else { "viewTransactions" };
                 Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
             }))
-            .route("/v2/transactions/manual", get(move |request: Request| { let seen = seen.clone(); async move { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); assert_eq!(request.headers()["x-webtopup-user-id"], ACTOR); assert_eq!(request.uri().query(), Some("page=1&limit=1")); Json(json!({"items":[]})) } }));
+            .route("/v2/transactions/manual", get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(headers["x-webtopup-session-id"], SID);
+                    assert_eq!(uri.query(), Some(QUERY));
+                    let items = (0..100).map(|index| json!({"_id":format!("synthetic-manual-{index}"),"target":"x".repeat(11_000),"amount":0,"status":"pending","referenceId":format!("synthetic-ref-{index}"),"source":"api"})).collect::<Vec<_>>();
+                    Json(json!({"items":items,"meta":{"page":3,"limit":100,"total":300,"totalPages":3},"summary":{"pending":100}}))
+                }
+            }).post(|| async { StatusCode::CREATED }));
         let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
         let config = Config(Arc::new(Settings {
             upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
             origins: vec!["https://example.test".into()],
-            limiter: limit::Limiter::new("redis://127.0.0.1:1", "manual".into(), 50).unwrap(),
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "manual-stream-test".into(), 50)
+                .unwrap(),
             secure: true,
             trust_local_proxy: false,
             step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
@@ -3607,14 +3621,15 @@ mod tests {
             method: MethodFilter::GET,
             group: None,
         };
-        let call = |role: &str| {
+        let call = |token: Option<&str>, method: Method| {
             let config = config.clone();
-            let mut request = Request::builder()
-                .method(Method::GET)
-                .uri("/transactions/manual?page=1&limit=1")
-                .header(header::AUTHORIZATION, format!("Bearer {role}"))
-                .body(axum::body::Body::empty())
-                .unwrap();
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(format!("/transactions/manual?{QUERY}"));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let mut request = builder.body(axum::body::Body::empty()).unwrap();
             request
                 .extensions_mut()
                 .insert(axum::extract::connect_info::ConnectInfo(
@@ -3622,9 +3637,30 @@ mod tests {
                 ));
             handle(config, request, route)
         };
-        assert_eq!(call("viewer").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(None, Method::GET).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Some("viewer"), Method::GET).await.status(),
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(call("manual").await.status(), StatusCode::OK);
+        let response = call(Some("manual"), Method::GET).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY * 8)
+            .await
+            .unwrap();
+        assert!(body.len() > MAX_BODY);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["items"][99]["_id"], "synthetic-manual-99");
+        assert_eq!(body["meta"]["page"], 3);
+        assert_eq!(body["meta"]["total"], 300);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(call(Some("manual"), Method::POST)
+            .await
+            .status()
+            .is_client_error());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
