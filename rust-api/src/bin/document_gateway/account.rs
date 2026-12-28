@@ -11,6 +11,7 @@ mod provider_callback;
 
 const GUEST_LIST: &str = "/guest-transactions";
 const MANUAL_LIST: &str = "/transactions/manual";
+const ADMIN_TRANSACTION_LIST: &str = "/transactions/admin";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
 const PRODUCT_LIST: &str = "/products/admin/all";
@@ -86,8 +87,11 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
         GUEST_LIST | DIGIFLAZZ_SELLER_LIST | IRS_SELLER_LIST | STUCK_TRANSACTIONS => {
-            Some("viewTransactions")
-        }
+        GUEST_LIST
+        | DIGIFLAZZ_SELLER_LIST
+        | IRS_SELLER_LIST
+        | STUCK_TRANSACTIONS
+        | ADMIN_TRANSACTION_LIST => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
         DEPOSIT_LIST => Some("viewDeposits"),
@@ -157,6 +161,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
     for route in [
         route(GUEST_LIST, M::GET),
         route(MANUAL_LIST, M::GET),
+        route(ADMIN_TRANSACTION_LIST, M::GET),
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
         route(PRODUCT_LIST, M::GET),
@@ -902,6 +907,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     SLIDER_ADMIN_ARCHIVED
                         | CATALOG_AUDIT
                         | POINTS_TRANSACTIONS
+                        | ADMIN_TRANSACTION_LIST
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -3294,6 +3300,40 @@ mod tests {
     }
 
     #[tokio::test]
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "admin-transactions-test".into(),
+                50,
+            )
+            .unwrap(),
+        let route = Route {
+            path: "/transactions/admin",
+            method: MethodFilter::GET,
+            group: None,
+        };
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(format!("/transactions/admin?{query}"));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+        assert_eq!(
+            call(Method::GET, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::GET, Some("products")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(call(Method::POST, Some("viewer"))
+            .await
+            .status()
+            .is_client_error());
     async fn guest_transaction_list_requires_view_permission_and_forwards_query() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = calls.clone();
