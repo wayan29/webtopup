@@ -14,6 +14,7 @@ const MANUAL_LIST: &str = "/transactions/manual";
 const ADMIN_TRANSACTION_LIST: &str = "/transactions/admin";
 const ADMIN_STUCK_TRANSACTIONS: &str = "/transactions/admin/stuck";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
+const DEPOSIT_ADMIN_ALL: &str = "/deposits/admin/all";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
 const PRODUCT_LIST: &str = "/products/admin/all";
 const CATALOG_AUDIT: &str = "/products/admin/catalog-audit";
@@ -95,7 +96,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | ADMIN_STUCK_TRANSACTIONS => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
-        DEPOSIT_LIST => Some("viewDeposits"),
+        DEPOSIT_LIST | DEPOSIT_ADMIN_ALL => Some("viewDeposits"),
         PRODUCT_LIST => Some("viewProducts"),
         PAYMENT_CATEGORY_LIST => Some("viewPayment"),
         FLASH_SALE_LIST | CATALOG_AUDIT | POINTS_TRANSACTIONS => Some("manageProducts"),
@@ -166,6 +167,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(ADMIN_STUCK_TRANSACTIONS, M::GET),
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
+        route(DEPOSIT_ADMIN_ALL, M::GET),
         route(PRODUCT_LIST, M::GET),
         route(CATALOG_AUDIT, M::GET),
         route(PAYMENT_CATEGORY_LIST, M::GET),
@@ -911,6 +913,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | POINTS_TRANSACTIONS
                         | ADMIN_TRANSACTION_LIST
                         | ADMIN_STUCK_TRANSACTIONS
+                        | DEPOSIT_ADMIN_ALL
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -2227,6 +2230,103 @@ mod tests {
         source_task.abort();
     }
 
+    #[tokio::test]
+    async fn admin_deposit_all_alias_requires_view_permission_and_streams_large_lists() {
+        const PATH: &str = "/deposits/admin/all";
+        const QUERY: &str = "page=3&limit=100&invoiceId=INV%2B1&userQuery=A%2BB%26C&totalTransfer=0&status=pending&assignment=mine";
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], PATH);
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer deposits" {
+                        "viewDeposits"
+                    } else {
+                        "viewDashboard"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/deposits/admin/all",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(uri.query(), Some(QUERY));
+                        let items = vec![json!({"_id":"synthetic-deposit","amount":0,"status":"pending","processingNote":"x".repeat(11_000)}); 100];
+                        Json(json!({"items":items,"meta":{"page":3,"limit":100,"total":100,"totalPages":1},"summary":{"total":100,"pending":100,"approved":0,"rejected":0}}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "admin-deposits-all-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: PATH,
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, token: Option<&str>| {
+            let config = config.clone();
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(format!("{PATH}?{QUERY}"));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let mut request = builder.body(axum::body::Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::GET, Some("dashboard")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = call(Method::GET, Some("deposits")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY * 8)
+            .await
+            .unwrap();
+        assert!(body.len() > MAX_BODY);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["items"][99]["_id"], "synthetic-deposit");
+        assert_eq!(body["meta"]["totalPages"], 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(call(Method::POST, Some("deposits"))
+            .await
+            .status()
+            .is_client_error());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
     #[tokio::test]
     async fn promo_report_requires_view_reports_and_rejects_non_get() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
