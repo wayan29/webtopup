@@ -12,6 +12,7 @@ use super::types::CatalogAuditQuery;
 use crate::{security::require_sql_permission, state::AppState};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AuditSummary {
     categories: i64,
     operators: i64,
@@ -23,7 +24,9 @@ struct AuditSummary {
     empty_active_product_types: i64,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AuditIssue {
+    #[serde(rename = "_id")]
     id: String,
     code: String,
     name: String,
@@ -36,6 +39,7 @@ struct AuditIssue {
     issues: Vec<String>,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct EmptyEntity {
     name: String,
     slug: String,
@@ -43,6 +47,7 @@ struct EmptyEntity {
     operator_id: Option<String>,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AuditReport {
     generated_at: chrono::DateTime<chrono::Utc>,
     summary: AuditSummary,
@@ -168,4 +173,50 @@ pub async fn catalog_audit(
         empty_active_product_types,
     })
     .into_response()
+}
+
+#[test]
+fn catalog_audit_matches_dashboard_fields() {
+    let report = AuditReport {
+        generated_at: chrono::Utc::now(),
+        summary: AuditSummary {
+            categories: 0,
+            operators: 0,
+            product_types: 0,
+            products: 1,
+            products_with_issues: 1,
+            empty_active_categories: 0,
+            empty_active_operators: 0,
+            empty_active_product_types: 0,
+        },
+        issue_counts: [("missing_category_id".into(), 1)].into(),
+        examples: vec![AuditIssue {
+            id: "example".into(),
+            code: "SKU".into(),
+            name: "Sample".into(),
+            status: false,
+            category: String::new(),
+            brand: String::new(),
+            category_id: None,
+            operator_id: None,
+            product_type_id: None,
+            issues: vec!["missing_category_id".into()],
+        }],
+        empty_active_categories: vec![],
+        empty_active_operators: vec![],
+        empty_active_product_types: vec![],
+    };
+    let body = serde_json::to_value(report).unwrap();
+    assert!(body["generatedAt"].is_string());
+    assert_eq!(body["summary"]["productsWithIssues"], 1);
+    assert_eq!(body["issueCounts"]["missing_category_id"], 1);
+    assert_eq!(body["examples"][0]["_id"], "example");
+    for key in [
+        "emptyActiveCategories",
+        "emptyActiveOperators",
+        "emptyActiveProductTypes",
+    ] {
+        assert_eq!(body[key], serde_json::json!([]));
+        assert_eq!(body["summary"][key], 0);
+    }
 }
