@@ -48,6 +48,10 @@ jobs:
       - name: Test gateway document routing
         run: node --test server/dist/app.routing.test.js
 
+      - name: Check SQL team list permissions
+        working-directory: rust-api
+        run: cargo test --locked --bin webtopup-rust-api team_list_access_requires_staff_permission_and_matching_session
+
       - name: Test Axum gateway public reads (excluding checkout/order tests)
         if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         working-directory: rust-api
