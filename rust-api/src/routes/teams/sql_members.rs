@@ -25,7 +25,10 @@ use crate::{
             TEAM_PERMISSIONS,
         },
     },
-    security::{require_proxy_context, require_sql_permission},
+    security::{
+        require_proxy_context, require_sql_permission, require_sql_user,
+        team_user_has_any_permission, ProxyContext,
+    },
     sql_auth::SqlAuthenticatedUser,
     state::AppState,
 };
@@ -73,7 +76,17 @@ async fn authorize(
     step_up: Option<&str>,
 ) -> Result<SqlAuthenticatedUser, Response> {
     let actor = require_sql_permission(headers, state, permission).await?;
-    let proxy = require_proxy_context(headers, state)?;
+    require_matching_session(&actor, require_proxy_context(headers, state)?)?;
+    if let Some(group) = step_up {
+        require_trusted_step_up_group(headers, group)?;
+    }
+    Ok(actor)
+}
+
+fn require_matching_session(
+    actor: &SqlAuthenticatedUser,
+    proxy: ProxyContext,
+) -> Result<(), Response> {
     if proxy.user_id.as_deref() != Some(actor.id.to_string().as_str())
         || proxy.session_id.as_deref() != Some(actor.session_id.to_string().as_str())
     {
@@ -82,10 +95,23 @@ async fn authorize(
             "Unauthorized",
         ));
     }
-    if let Some(group) = step_up {
-        require_trusted_step_up_group(headers, group)?;
+    Ok(())
+}
+
+fn check_list_access(actor: &SqlAuthenticatedUser, proxy: ProxyContext) -> Result<(), Response> {
+    require_matching_session(actor, proxy)?;
+    if !team_user_has_any_permission(&actor.role, &actor.permissions, &["viewTeam"]) {
+        return Err(error_response(
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden: Insufficient permissions",
+        ));
     }
-    Ok(actor)
+    Ok(())
+}
+
+async fn authorize_list(headers: &axum::http::HeaderMap, state: &AppState) -> Result<(), Response> {
+    let actor = require_sql_user(headers, state).await?;
+    check_list_access(&actor, require_proxy_context(headers, state)?)
 }
 
 async fn lock_actor(
@@ -245,7 +271,7 @@ pub async fn admin_list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Err(response) = authorize(&headers, &state, "viewTeam", None).await {
+    if let Err(response) = authorize_list(&headers, &state).await {
         return response;
     }
     let search = query
@@ -282,6 +308,43 @@ pub async fn admin_list(
         })
         .collect();
     Json(TeamListResponse { members, summary }).into_response()
+}
+
+#[test]
+fn team_list_access_requires_staff_permission_and_matching_session() {
+    use axum::http::StatusCode;
+    let mut actor = SqlAuthenticatedUser {
+        id: Uuid::from_u128(1),
+        session_id: Uuid::from_u128(2),
+        role: "cs".into(),
+        email: "staff@example.test".into(),
+        permissions: vec!["manageTeam".into()],
+        two_factor_enabled: true,
+        two_factor_enrollment_required_at: None,
+        two_factor_enrollment_completed_at: None,
+    };
+    let mut proxy = ProxyContext {
+        user_id: Some(actor.id.to_string()),
+        session_id: Some(actor.session_id.to_string()),
+        user_role: None,
+        user_email: None,
+    };
+    let status = |user: &SqlAuthenticatedUser, ctx| match check_list_access(user, ctx) {
+        Ok(()) => StatusCode::OK,
+        Err(response) => response.status(),
+    };
+    assert_eq!(status(&actor, proxy.clone()), StatusCode::OK);
+    actor.role = "member".into();
+    assert_eq!(status(&actor, proxy.clone()), StatusCode::FORBIDDEN);
+    actor.role = "admin".into();
+    actor.permissions = vec!["viewTeam".into()];
+    assert_eq!(status(&actor, proxy.clone()), StatusCode::OK);
+    actor.permissions.clear();
+    assert_eq!(status(&actor, proxy.clone()), StatusCode::FORBIDDEN);
+    actor.role = "owner".into();
+    assert_eq!(status(&actor, proxy.clone()), StatusCode::OK);
+    proxy.session_id = Some(Uuid::nil().to_string());
+    assert_eq!(status(&actor, proxy), StatusCode::UNAUTHORIZED);
 }
 
 pub async fn admin_detail(

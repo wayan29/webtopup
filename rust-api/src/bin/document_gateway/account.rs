@@ -30,6 +30,7 @@ const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const TEAM_DETAIL: &str = "/teams/{id}";
+const TEAM_ADMIN_LIST: &str = "/teams/admin/list";
 const TEAM_ADMIN_AUDIT_LOGS: &str = "/teams/admin/audit-logs";
 const TEAM_AUDIT_LOGS: &str = "/teams/audit-logs";
 const TEAM_LOGIN_LOGS_ALL: &str = "/teams/login-logs/all";
@@ -103,7 +104,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
-        AUDIT_LOGS | TEAM_DETAIL => Some("viewTeam"),
+        AUDIT_LOGS | TEAM_DETAIL | TEAM_ADMIN_LIST => Some("viewTeam"),
         TEAM_ADMIN_AUDIT_LOGS | TEAM_AUDIT_LOGS | TEAM_LOGIN_LOGS | TEAM_LOGIN_LOGS_ALL => {
             Some("manageTeam")
         }
@@ -175,6 +176,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PROMO_REPORT, M::GET),
         route(AUDIT_LOGS, M::GET),
         route(TEAM_DETAIL, M::GET),
+        route(TEAM_ADMIN_LIST, M::GET),
         route(TEAM_ADMIN_AUDIT_LOGS, M::GET),
         route(TEAM_AUDIT_LOGS, M::GET),
         route(TEAM_LOGIN_LOGS_ALL, M::GET),
@@ -752,6 +754,12 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         let denial = match identity.user.role.as_str() {
             "owner" => None,
             "admin" | "cs" if permission_granted(&identity.user.permissions, required) => None,
+            "admin" | "cs"
+                if route.path == TEAM_ADMIN_LIST
+                    && permission_granted(&identity.user.permissions, "manageTeam") =>
+            {
+                None
+            }
             "member" => Some("Forbidden: No access to admin panel"),
             _ => Some("Forbidden: Permission denied"),
         };
@@ -888,6 +896,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 if matches!(
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
+                        | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
                         | DIGIFLAZZ_INTERNAL_PURCHASES
@@ -3654,6 +3663,19 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn team_admin_list_requires_team_access_and_forwards_search() {
+        for permission in ["viewTeam", "manageTeam"] {
+            check_staff_read(
+                "/teams/admin/list",
+                Some("search=staff%2Bcs%40example.test"),
+                permission,
+                "viewUsers",
+            )
+            .await;
+        }
+    }
+
     async fn check_staff_read(
         path: &'static str,
         query: Option<&'static str>,
@@ -3703,6 +3725,13 @@ mod tests {
                                 "apiBaseUrl": "https://user:private@example.test/private?key=private"
                             });
                             return Json(if path == VENDOR_LIST { json!([vendor]) } else { vendor });
+                        }
+                        if path == TEAM_ADMIN_LIST {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            let member = json!({"role":"cs","active":false,"name":"x".repeat(128)});
+                            let mut members = vec![member; 8192];
+                            members[8191]["name"] = json!("Last staff");
+                            return Json(json!({"members":members,"summary":{"total":8192,"active":0,"inactive":8192}}));
                         }
                         if matches!(path, IRS_SELLER_LIST | DIGIFLAZZ_SELLER_LIST) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
@@ -3795,6 +3824,11 @@ mod tests {
             } else {
                 assert_eq!(response, expected);
             }
+        } else if path == TEAM_ADMIN_LIST {
+            assert_eq!(response["members"][8191]["name"], "Last staff");
+            assert_eq!(response["members"][0]["active"], false);
+            assert_eq!(response["summary"]["total"], 8192);
+            assert_eq!(response["summary"]["active"], 0);
         } else if path == IRS_SELLER_LIST {
             assert_eq!(response["items"][0]["id"], "synthetic-irs-1");
             assert_eq!(response["items"][0]["refId"], "fixture-1");
