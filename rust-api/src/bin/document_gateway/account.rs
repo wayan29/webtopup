@@ -53,6 +53,7 @@ const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchase
 const VENDOR_LIST: &str = "/vendors";
 const VENDOR_DETAIL: &str = "/vendors/{id}";
 const VENDOR_HEALTH: &str = "/vendors/health";
+const VENDOR_HEALTH_EXPORT: &str = "/vendors/health/export";
 const VENDOR_HEALTH_SNAPSHOT: &str = "/vendors/health-snapshot";
 const VENDOR_STATS: &str = "/vendors/{id}/stats";
 const SYSTEM_STATUS: &str = "/system/status";
@@ -137,6 +138,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VENDOR_LIST
         | VENDOR_DETAIL
         | VENDOR_HEALTH
+        | VENDOR_HEALTH_EXPORT
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
         _ => None,
@@ -149,6 +151,11 @@ struct Route {
     method: MethodFilter,
     group: Option<&'static str>,
 }
+const VENDOR_HEALTH_EXPORT_ROUTE: Route = Route {
+    path: VENDOR_HEALTH_EXPORT,
+    method: MethodFilter::GET,
+    group: Some("exports.sensitive"),
+};
 
 fn route(path: &'static str, method: MethodFilter) -> Route {
     Route {
@@ -213,6 +220,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VENDOR_LIST, M::GET),
         route(VENDOR_DETAIL, M::GET),
         route(VENDOR_HEALTH, M::GET),
+        VENDOR_HEALTH_EXPORT_ROUTE,
         route(VENDOR_HEALTH_SNAPSHOT, M::GET),
         route(VENDOR_STATS, M::GET),
         route(SLIDER_ADMIN_ALL, M::GET),
@@ -502,6 +510,43 @@ pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> 
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).ok()
+}
+
+fn is_csv(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/csv"))
+}
+
+fn stream_csv_response(upstream: reqwest::Response) -> Response {
+    let status = upstream.status();
+    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let content_disposition = upstream.headers().get(header::CONTENT_DISPOSITION).cloned();
+    let stream = futures_util::stream::try_unfold(upstream, |mut response| async move {
+        match response.chunk().await? {
+            Some(chunk) => Ok::<_, reqwest::Error>(Some((chunk, response))),
+            None => Ok::<_, reqwest::Error>(None),
+        }
+    });
+    let mut response = Response::new(axum::body::Body::from_stream(stream));
+    *response.status_mut() = status;
+    if let Some(value) = content_type {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    if let Some(value) = content_disposition {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 enum Credential<'a> {
@@ -930,7 +975,13 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     read_response(upstream, action, config.secure).await
                 } else {
                     let status = upstream.status();
-                    if method == Method::HEAD {
+                    if route.path == VENDOR_HEALTH_EXPORT && status.is_success() {
+                        if single(upstream.headers(), "content-type").is_some_and(is_csv) {
+                            stream_csv_response(upstream)
+                        } else {
+                            invalid_upstream()
+                        }
+                    } else if method == Method::HEAD {
                         let mut response = reply(status, Value::Null);
                         *response.body_mut() = axum::body::Body::empty();
                         response
@@ -1033,6 +1084,173 @@ mod tests {
     const SID: &str = "12345678-1234-4234-8234-123456789abd";
     const KEY: &[u8] = b"fixture-jwt-secret-only-for-local-tests";
     const AVATAR: &str = "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\n\r\nfixture\r\n--fixture--\r\n";
+
+    #[tokio::test]
+    async fn vendor_health_export_requires_manage_vendors_and_bound_step_up() {
+        const PATH: &str = "/vendors/health/export";
+        assert_eq!(list_permission(PATH), Some("manageVendors"));
+        const ACTOR_ID: &str = "12345678-1234-4234-8234-123456789abc";
+        const SESSION_ID: &str = "12345678-1234-4234-8234-123456789abd";
+        const KEY: &[u8] = b"fixture-jwt-secret-only-for-local-tests";
+
+        let now = chrono::Utc::now().timestamp();
+        let token = |group: &str, sid: &str| {
+            jsonwebtoken::encode(
+                &jsonwebtoken::Header::default(),
+                &json!({
+                    "sub": ACTOR_ID,
+                    "sid": sid,
+                    "actionGroup": group,
+                    "purpose": "step-up",
+                    "iat": now - 1,
+                    "exp": now + 60,
+                    "jti": "12345678-1234-4234-8234-123456789abe"
+                }),
+                &jsonwebtoken::EncodingKey::from_secret(KEY),
+            )
+            .unwrap()
+        };
+        let valid_token = token("exports.sensitive", SESSION_ID);
+        let wrong_group_token = token("integrations.credentials", SESSION_ID);
+        let wrong_session_token = token("exports.sensitive", ACTOR_ID);
+        let expected_csv = format!("\u{FEFF}vendor,status\n{}", "x".repeat(MAX_BODY + 128));
+        let expected_length = expected_csv.len();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream_calls = calls.clone();
+        let upstream_token = valid_token.clone();
+        let upstream_csv = expected_csv.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["path"], PATH);
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer vendor-manager" {
+                        vec!["manageVendors"]
+                    } else {
+                        vec!["viewProducts"]
+                    };
+                    Json(json!({"user":{"id":ACTOR_ID,"email":"staff@example.test","role":"admin","permissions":permissions},"sessionId":SESSION_ID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/vendors/health/export",
+                get(move |headers: HeaderMap| {
+                    let calls = upstream_calls.clone();
+                    let token = upstream_token.clone();
+                    let csv = upstream_csv.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR_ID);
+                        assert_eq!(headers["x-webtopup-session-id"], SESSION_ID);
+                        assert_eq!(headers["x-webtopup-step-up-group"], "exports.sensitive");
+                        assert_eq!(headers["x-webtopup-step-up-token"], token);
+                        (
+                            StatusCode::OK,
+                            [
+                                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                                (header::CONTENT_DISPOSITION, "attachment; filename=\"vendor-health-fixture.csv\""),
+                            ],
+                            csv,
+                        )
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "vendor-health-export-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{PATH}");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let no_permission = client
+            .get(&url)
+            .bearer_auth("viewer")
+            .header("x-step-up-token", &valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_permission.status(), StatusCode::FORBIDDEN);
+        let no_step_up = client
+            .get(&url)
+            .bearer_auth("vendor-manager")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_step_up.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            no_step_up.json::<Value>().await.unwrap()["error"]["actionGroup"],
+            "exports.sensitive"
+        );
+        let wrong_group = client
+            .get(&url)
+            .bearer_auth("vendor-manager")
+            .header("x-step-up-token", &wrong_group_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_group.status(), StatusCode::FORBIDDEN);
+        let wrong_session = client
+            .get(&url)
+            .bearer_auth("vendor-manager")
+            .header("x-step-up-token", &wrong_session_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_session.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(&url)
+            .bearer_auth("vendor-manager")
+            .header("x-step-up-token", &valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"vendor-health-fixture.csv\""
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        let body = response.bytes().await.unwrap();
+        assert_eq!(body.len(), expected_length);
+        assert!(body.starts_with("\u{FEFF}vendor,status\n".as_bytes()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
 
     #[tokio::test]
     async fn account_routes_use_admitted_identity_and_require_bound_staff_grants() {
