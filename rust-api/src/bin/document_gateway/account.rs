@@ -12,6 +12,7 @@ mod provider_callback;
 const GUEST_LIST: &str = "/guest-transactions";
 const MANUAL_LIST: &str = "/transactions/manual";
 const ADMIN_TRANSACTION_LIST: &str = "/transactions/admin";
+const ADMIN_STUCK_TRANSACTIONS: &str = "/transactions/admin/stuck";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
 const PRODUCT_LIST: &str = "/products/admin/all";
@@ -90,7 +91,8 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | DIGIFLAZZ_SELLER_LIST
         | IRS_SELLER_LIST
         | STUCK_TRANSACTIONS
-        | ADMIN_TRANSACTION_LIST => Some("viewTransactions"),
+        | ADMIN_TRANSACTION_LIST
+        | ADMIN_STUCK_TRANSACTIONS => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
         DEPOSIT_LIST => Some("viewDeposits"),
@@ -161,6 +163,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(GUEST_LIST, M::GET),
         route(MANUAL_LIST, M::GET),
         route(ADMIN_TRANSACTION_LIST, M::GET),
+        route(ADMIN_STUCK_TRANSACTIONS, M::GET),
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
         route(PRODUCT_LIST, M::GET),
@@ -907,6 +910,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | CATALOG_AUDIT
                         | POINTS_TRANSACTIONS
                         | ADMIN_TRANSACTION_LIST
+                        | ADMIN_STUCK_TRANSACTIONS
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -3496,6 +3500,103 @@ mod tests {
         source_task.abort();
     }
 
+    #[tokio::test]
+    async fn admin_stuck_transactions_require_view_permission_and_stream_large_lists() {
+        const PATH: &str = "/transactions/admin/stuck";
+        const QUERY: &str = "thresholdMinutes=120&limit=50";
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], PATH);
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer viewer" {
+                        "viewTransactions"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/transactions/admin/stuck",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(uri.query(), Some(QUERY));
+                        let items = vec![json!({"_id":"synthetic-stuck","target":"x".repeat(11_000),"amount":0,"status":"pending","referenceId":"synthetic-ref","vendorTrxId":"","customerRefId":"","source":"api","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","ageMinutes":120,"user":null,"product":null}); 100];
+                        Json(json!({"thresholdMinutes":120,"total":100,"items":items}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "admin-stuck-transactions-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: PATH,
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, token: Option<&str>| {
+            let config = config.clone();
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(format!("{PATH}?{QUERY}"));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let mut request = builder.body(axum::body::Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::GET, Some("products")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = call(Method::GET, Some("viewer")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY * 8)
+            .await
+            .unwrap();
+        assert!(body.len() > MAX_BODY);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["thresholdMinutes"], 120);
+        assert_eq!(body["items"][99]["_id"], "synthetic-stuck");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(call(Method::POST, Some("viewer"))
+            .await
+            .status()
+            .is_client_error());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
     #[tokio::test]
     async fn admin_products_require_view_permission_and_forward_filters() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
