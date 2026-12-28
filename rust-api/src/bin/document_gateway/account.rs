@@ -65,6 +65,7 @@ const USER_BALANCE_ADJUSTMENTS: &str = "/users/{id}/balance-adjustments";
 const USERS_LIST: &str = "/users";
 const USERS_ADMIN_LIST: &str = "/users/admin/list";
 const POINTS_HISTORY: &str = "/points/history";
+const POINTS_TRANSACTIONS: &str = "/points/transactions";
 const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
 const SLIDER_ADMIN_ARCHIVED: &str = "/sliders/admin/archived";
 
@@ -92,7 +93,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         DEPOSIT_LIST => Some("viewDeposits"),
         PRODUCT_LIST => Some("viewProducts"),
         PAYMENT_CATEGORY_LIST => Some("viewPayment"),
-        FLASH_SALE_LIST | CATALOG_AUDIT => Some("manageProducts"),
+        FLASH_SALE_LIST | CATALOG_AUDIT | POINTS_TRANSACTIONS => Some("manageProducts"),
         CATALOG_CATEGORY_LIST => Some("viewProducts"),
         OPERATOR_LIST => Some("viewProducts"),
         PRODUCT_TYPE_LIST => Some("viewProducts"),
@@ -232,6 +233,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(USERS_LIST, M::GET),
         route(USERS_ADMIN_LIST, M::GET),
         route(POINTS_HISTORY, M::GET),
+        route(POINTS_TRANSACTIONS, M::GET),
         route("/users/me/password", M::PUT),
         route("/transactions", M::GET),
         route("/deposits", M::GET.or(M::POST)),
@@ -899,6 +901,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
                         | CATALOG_AUDIT
+                        | POINTS_TRANSACTIONS
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -3667,6 +3670,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn points_transactions_requires_manage_products_and_forwards_filters() {
+        check_staff_read(
+            "/points/transactions",
+            Some("type=redeem&page=2&limit=100"),
+            "manageProducts",
+            "viewProducts",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn catalog_audit_requires_manage_products_and_forwards_limit() {
         check_staff_read(
             "/products/admin/catalog-audit",
@@ -3739,6 +3753,11 @@ mod tests {
                                 "apiBaseUrl": "https://user:private@example.test/private?key=private"
                             });
                             return Json(if path == VENDOR_LIST { json!([vendor]) } else { vendor });
+                        }
+                        if path == POINTS_TRANSACTIONS {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            let item = json!({"type":"redeem","points":-10,"description":"x".repeat(11_000),"relatedReward":null});
+                            return Json(json!({"items":vec![item;100],"meta":{"page":2,"limit":100,"total":200,"totalPages":2}}));
                         }
                         if path == CATALOG_AUDIT {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
@@ -3843,6 +3862,11 @@ mod tests {
             } else {
                 assert_eq!(response, expected);
             }
+        } else if path == POINTS_TRANSACTIONS {
+            assert_eq!(response["items"][99]["points"], -10);
+            assert_eq!(response["items"][99]["type"], "redeem");
+            assert_eq!(response["meta"]["page"], 2);
+            assert_eq!(response["meta"]["totalPages"], 2);
         } else if path == CATALOG_AUDIT {
             assert_eq!(response["examples"][24]["status"], false);
             assert_eq!(response["issueCounts"]["missing_category_id"], 25);
