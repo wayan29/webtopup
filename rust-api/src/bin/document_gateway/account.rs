@@ -11,6 +11,7 @@ mod provider_callback;
 
 const GUEST_LIST: &str = "/guest-transactions";
 const MANUAL_LIST: &str = "/transactions/manual";
+const ADMIN_TRANSACTION_LIST: &str = "/transactions/admin";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
 const PRODUCT_LIST: &str = "/products/admin/all";
@@ -85,9 +86,11 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
 
 fn list_permission(path: &str) -> Option<&'static str> {
     match path {
-        GUEST_LIST | DIGIFLAZZ_SELLER_LIST | IRS_SELLER_LIST | STUCK_TRANSACTIONS => {
-            Some("viewTransactions")
-        }
+        GUEST_LIST
+        | DIGIFLAZZ_SELLER_LIST
+        | IRS_SELLER_LIST
+        | STUCK_TRANSACTIONS
+        | ADMIN_TRANSACTION_LIST => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
         DEPOSIT_LIST => Some("viewDeposits"),
@@ -157,6 +160,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
     for route in [
         route(GUEST_LIST, M::GET),
         route(MANUAL_LIST, M::GET),
+        route(ADMIN_TRANSACTION_LIST, M::GET),
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
         route(PRODUCT_LIST, M::GET),
@@ -902,6 +906,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     SLIDER_ADMIN_ARCHIVED
                         | CATALOG_AUDIT
                         | POINTS_TRANSACTIONS
+                        | ADMIN_TRANSACTION_LIST
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -3289,6 +3294,105 @@ mod tests {
         assert_eq!(call("viewer").await.status(), StatusCode::FORBIDDEN);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("manual").await.status(), StatusCode::OK);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_transactions_require_view_permission_forward_filters_and_stream_large_lists() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let query = "page=2&limit=100&status=success&source=api&category=Game&brand=Brand&vendor=Vendor&startDate=2026-01-01&endDate=2026-01-31&search=A%2BB%26C";
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], "/transactions/admin");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer viewer" {
+                        "viewTransactions"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/transactions/admin",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(uri.query(), Some(query));
+                        let mut items = vec![json!({"_id":"synthetic-tx","target":"player","amount":0,"status":"success","message":"x".repeat(11_000)}) ; 100];
+                        items[99]["_id"] = json!("synthetic-tx-last");
+                        Json(json!({"items":items,"meta":{"page":2,"limit":100,"total":200,"totalPages":2},"summary":{"total":200,"pending":0,"processing":0,"success":200,"failed":0,"amountTotal":0}}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "admin-transactions-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let route = Route {
+            path: "/transactions/admin",
+            method: MethodFilter::GET,
+            group: None,
+        };
+        let call = |method: Method, token: Option<&str>| {
+            let config = config.clone();
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(format!("/transactions/admin?{query}"));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let mut request = builder.body(axum::body::Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::connect_info::ConnectInfo(
+                    "127.0.0.1:9".parse::<SocketAddr>().unwrap(),
+                ));
+            handle(config, request, route)
+        };
+        assert_eq!(
+            call(Method::GET, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::GET, Some("products")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = call(Method::GET, Some("viewer")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY * 8)
+            .await
+            .unwrap();
+        assert!(body.len() > MAX_BODY);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["items"][99]["_id"], "synthetic-tx-last");
+        assert_eq!(body["meta"]["totalPages"], 2);
+        assert_eq!(body["summary"]["amountTotal"], 0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(call(Method::POST, Some("viewer"))
+            .await
+            .status()
+            .is_client_error());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
