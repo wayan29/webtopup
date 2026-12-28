@@ -47,6 +47,7 @@ const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
+const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_BALANCE: &str = "/vendors/digiflazz/balance";
 const DIGIFLAZZ_INTERNAL_PURCHASES: &str = "/vendors/digiflazz/internal-purchases";
@@ -85,6 +86,10 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
             && user_permissions
                 .iter()
                 .any(|permission| permission == "manageUsers"))
+        || (required == "viewVendors"
+            && user_permissions
+                .iter()
+                .any(|permission| permission == "manageVendors"))
 }
 
 fn list_permission(path: &str) -> Option<&'static str> {
@@ -141,6 +146,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VENDOR_HEALTH_EXPORT
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
+        DIGIFLAZZ_SETTINGS => Some("viewVendors"),
         _ => None,
     }
 }
@@ -207,6 +213,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(IRS_SELLER_LIST, M::GET),
+        route(DIGIFLAZZ_SETTINGS, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_BALANCE, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
@@ -4025,6 +4032,95 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn digiflazz_settings_reads_require_vendor_view_and_forward_only_masked_key() {
+        const PATH: &str = "/vendors/digiflazz/settings";
+        assert_eq!(list_permission(PATH), Some("viewVendors"));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["path"], PATH);
+                    let permissions = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                        "Bearer vendor-view" => vec!["viewVendors"],
+                        "Bearer vendor-manage" => vec!["manageVendors"],
+                        _ => vec!["viewProducts"],
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/vendors/digiflazz/settings",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(uri.query(), Some("source=admin"));
+                        Json(json!({"configured":true,"vendorId":"synthetic-vendor","username":"fixture-user","apiKey":"abcd••••wxyz","status":true}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "digiflazz-settings-read-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{PATH}?source=admin");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let denied = client
+            .get(&url)
+            .bearer_auth("products")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for token in ["vendor-view", "vendor-manage"] {
+            let response = client.get(&url).bearer_auth(token).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.json::<Value>().await.unwrap();
+            assert_eq!(body["username"], "fixture-user");
+            assert_eq!(body["apiKey"], "abcd••••wxyz");
+            assert!(body["configured"].as_bool().unwrap());
+            assert_eq!(body["status"], true);
+            assert!(!body
+                .to_string()
+                .contains("fixture-secret-only-for-local-tests"));
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        edge_task.abort();
         source_task.abort();
     }
 
