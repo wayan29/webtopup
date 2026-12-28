@@ -14,6 +14,7 @@ const MANUAL_LIST: &str = "/transactions/manual";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
 const PRODUCT_LIST: &str = "/products/admin/all";
+const CATALOG_AUDIT: &str = "/products/admin/catalog-audit";
 const PAYMENT_CATEGORY_LIST: &str = "/payment-categories/admin/all";
 const FLASH_SALE_LIST: &str = "/flash-sales/admin/all";
 const CATALOG_CATEGORY_LIST: &str = "/categories/admin/all";
@@ -91,7 +92,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         DEPOSIT_LIST => Some("viewDeposits"),
         PRODUCT_LIST => Some("viewProducts"),
         PAYMENT_CATEGORY_LIST => Some("viewPayment"),
-        FLASH_SALE_LIST => Some("manageProducts"),
+        FLASH_SALE_LIST | CATALOG_AUDIT => Some("manageProducts"),
         CATALOG_CATEGORY_LIST => Some("viewProducts"),
         OPERATOR_LIST => Some("viewProducts"),
         PRODUCT_TYPE_LIST => Some("viewProducts"),
@@ -158,6 +159,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
         route(PRODUCT_LIST, M::GET),
+        route(CATALOG_AUDIT, M::GET),
         route(PAYMENT_CATEGORY_LIST, M::GET),
         route(FLASH_SALE_LIST, M::GET),
         route(CATALOG_CATEGORY_LIST, M::GET),
@@ -896,6 +898,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 if matches!(
                     route.path,
                     SLIDER_ADMIN_ARCHIVED
+                        | CATALOG_AUDIT
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
@@ -3664,6 +3667,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_audit_requires_manage_products_and_forwards_limit() {
+        check_staff_read(
+            "/products/admin/catalog-audit",
+            Some("limit=25"),
+            "manageProducts",
+            "viewProducts",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn team_admin_list_requires_team_access_and_forwards_search() {
         for permission in ["viewTeam", "manageTeam"] {
             check_staff_read(
@@ -3725,6 +3739,11 @@ mod tests {
                                 "apiBaseUrl": "https://user:private@example.test/private?key=private"
                             });
                             return Json(if path == VENDOR_LIST { json!([vendor]) } else { vendor });
+                        }
+                        if path == CATALOG_AUDIT {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            let issue = json!({"_id":"fixture","name":"x".repeat(45_000),"status":false,"issues":["missing_category_id"]});
+                            return Json(json!({"summary":{"productsWithIssues":25},"issueCounts":{"missing_category_id":25},"examples":vec![issue;25],"emptyActiveCategories":[]}));
                         }
                         if path == TEAM_ADMIN_LIST {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
@@ -3824,6 +3843,11 @@ mod tests {
             } else {
                 assert_eq!(response, expected);
             }
+        } else if path == CATALOG_AUDIT {
+            assert_eq!(response["examples"][24]["status"], false);
+            assert_eq!(response["issueCounts"]["missing_category_id"], 25);
+            assert_eq!(response["summary"]["productsWithIssues"], 25);
+            assert_eq!(response["emptyActiveCategories"], json!([]));
         } else if path == TEAM_ADMIN_LIST {
             assert_eq!(response["members"][8191]["name"], "Last staff");
             assert_eq!(response["members"][0]["active"], false);
