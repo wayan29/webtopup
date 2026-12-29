@@ -49,6 +49,7 @@ const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
 const DIGIFLAZZ_WEBHOOK_CONFIG: &str = "/webhook/digiflazz/config";
+const DIGIFLAZZ_WEBHOOK_LOGS: &str = "/webhook/digiflazz/logs";
 const TOKOVOUCHER_WEBHOOK_CONFIG: &str = "/webhook/tokovoucher/config";
 const TOKOVOUCHER_SETTINGS: &str = "/vendors/tokovoucher/settings";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
@@ -136,6 +137,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | DIGIFLAZZ_SYNC_SETTINGS
         | DIGIFLAZZ_BALANCE
         | DIGIFLAZZ_INTERNAL_PURCHASES
+        | DIGIFLAZZ_WEBHOOK_LOGS
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
         | TOKOVOUCHER_JENIS
@@ -220,6 +222,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(IRS_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
         route(DIGIFLAZZ_WEBHOOK_CONFIG, M::GET),
+        route(DIGIFLAZZ_WEBHOOK_LOGS, M::GET),
         route(TOKOVOUCHER_WEBHOOK_CONFIG, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_BALANCE, M::GET),
@@ -979,6 +982,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
                         | DIGIFLAZZ_INTERNAL_PURCHASES
+                        | DIGIFLAZZ_WEBHOOK_LOGS
                         | TOKOVOUCHER_PRODUCTS
                         | TOKOVOUCHER_SEARCH
                         | TOKOVOUCHER_INTERNAL_PURCHASES
@@ -4493,6 +4497,17 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
+        check_staff_read(
+            "/webhook/digiflazz/logs",
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
     async fn check_staff_read(
         path: &'static str,
         query: Option<&'static str>,
@@ -4532,6 +4547,15 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == DIGIFLAZZ_WEBHOOK_LOGS {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            let rows = (0..100).map(|index| json!({
+                                "id": format!("log-{index}"), "timestamp": "2026-01-01T00:00:00Z",
+                                "event": "financial_callback", "refId": format!("fixture-{index}"),
+                                "status": "success", "message": "x".repeat(11_000), "verified": index != 99
+                            })).collect::<Vec<_>>();
+                            return Json(Value::Array(rows));
+                        }
                         if path == TOKOVOUCHER_WEBHOOK_CONFIG {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             return Json(json!({"whitelistIP":"203.0.113.5","configured":true,"protected":true,"protectionMode":"signature"}));
@@ -4638,7 +4662,13 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if path == TOKOVOUCHER_WEBHOOK_CONFIG {
+        if path == DIGIFLAZZ_WEBHOOK_LOGS {
+            assert_eq!(response.as_array().unwrap().len(), 100);
+            assert_eq!(response[0]["refId"], "fixture-0");
+            assert_eq!(response[99]["id"], "log-99");
+            assert_eq!(response[99]["verified"], false);
+            assert_eq!(response[99]["message"].as_str().unwrap().len(), 11_000);
+        } else if path == TOKOVOUCHER_WEBHOOK_CONFIG {
             assert_eq!(response["whitelistIP"], "203.0.113.5");
             assert_eq!(response["configured"], true);
             assert_eq!(response["protected"], true);
