@@ -48,6 +48,7 @@ const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
+const DIGIFLAZZ_WEBHOOK_CONFIG: &str = "/webhook/digiflazz/config";
 const TOKOVOUCHER_SETTINGS: &str = "/vendors/tokovoucher/settings";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
 const DIGIFLAZZ_BALANCE: &str = "/vendors/digiflazz/balance";
@@ -148,6 +149,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
         DIGIFLAZZ_SETTINGS | TOKOVOUCHER_SETTINGS => Some("viewVendors"),
+        DIGIFLAZZ_WEBHOOK_CONFIG => Some("manageVendors"),
         _ => None,
     }
 }
@@ -215,6 +217,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
+        route(DIGIFLAZZ_WEBHOOK_CONFIG, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_BALANCE, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
@@ -4163,6 +4166,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_webhook_config_requires_manage_vendors_and_returns_masked_secret() {
+        assert_eq!(
+            list_permission(DIGIFLAZZ_WEBHOOK_CONFIG),
+            Some("manageVendors")
+        );
+        check_staff_read(
+            DIGIFLAZZ_WEBHOOK_CONFIG,
+            Some("source=admin"),
+            "manageVendors",
+            "viewProducts",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn tokovoucher_settings_reads_require_vendor_view_and_forward_only_masked_secret() {
         const PATH: &str = "/vendors/tokovoucher/settings";
         assert_eq!(list_permission(PATH), Some("viewVendors"));
@@ -4500,6 +4518,10 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
+                        if path == DIGIFLAZZ_WEBHOOK_CONFIG {
+                            assert_eq!(headers["x-webtopup-session-id"], SID);
+                            return Json(json!({"secret":"********","configured":true,"whitelistIP":"203.0.113.4","protected":true,"protectionMode":"shared-secret"}));
+                        }
                         if matches!(path, VENDOR_LIST | DETAIL_PATH) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let vendor = json!({
@@ -4598,7 +4620,13 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if matches!(
+        if path == DIGIFLAZZ_WEBHOOK_CONFIG {
+            assert_eq!(response["secret"], "********");
+            assert_eq!(response["configured"], true);
+            assert_eq!(response["whitelistIP"], "203.0.113.4");
+            assert_eq!(response["protected"], true);
+            assert_eq!(response["protectionMode"], "shared-secret");
+        } else if matches!(
             path,
             DIGIFLAZZ_INTERNAL_PURCHASES | TOKOVOUCHER_INTERNAL_PURCHASES
         ) {
