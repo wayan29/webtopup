@@ -50,6 +50,7 @@ const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
 const DIGIFLAZZ_WEBHOOK_CONFIG: &str = "/webhook/digiflazz/config";
 const DIGIFLAZZ_WEBHOOK_LOGS: &str = "/webhook/digiflazz/logs";
+const TOKOVOUCHER_WEBHOOK_LOGS: &str = "/webhook/tokovoucher/logs";
 const TOKOVOUCHER_WEBHOOK_CONFIG: &str = "/webhook/tokovoucher/config";
 const TOKOVOUCHER_SETTINGS: &str = "/vendors/tokovoucher/settings";
 const DIGIFLAZZ_SYNC_SETTINGS: &str = "/vendors/digiflazz/pricelist/sync-settings";
@@ -138,6 +139,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | DIGIFLAZZ_BALANCE
         | DIGIFLAZZ_INTERNAL_PURCHASES
         | DIGIFLAZZ_WEBHOOK_LOGS
+        | TOKOVOUCHER_WEBHOOK_LOGS
         | TOKOVOUCHER_CATEGORIES
         | TOKOVOUCHER_OPERATORS
         | TOKOVOUCHER_JENIS
@@ -224,6 +226,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_WEBHOOK_CONFIG, M::GET),
         route(DIGIFLAZZ_WEBHOOK_LOGS, M::GET),
         route(TOKOVOUCHER_WEBHOOK_CONFIG, M::GET),
+        route(TOKOVOUCHER_WEBHOOK_LOGS, M::GET),
         route(DIGIFLAZZ_SYNC_SETTINGS, M::GET),
         route(DIGIFLAZZ_BALANCE, M::GET),
         route(DIGIFLAZZ_INTERNAL_PURCHASES, M::GET),
@@ -983,6 +986,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | IRS_SELLER_LIST
                         | DIGIFLAZZ_INTERNAL_PURCHASES
                         | DIGIFLAZZ_WEBHOOK_LOGS
+                        | TOKOVOUCHER_WEBHOOK_LOGS
                         | TOKOVOUCHER_PRODUCTS
                         | TOKOVOUCHER_SEARCH
                         | TOKOVOUCHER_INTERNAL_PURCHASES
@@ -4508,6 +4512,17 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn tokovoucher_webhook_logs_require_manage_vendors_and_stream_history() {
+        check_staff_read(
+            TOKOVOUCHER_WEBHOOK_LOGS,
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
     async fn check_staff_read(
         path: &'static str,
         query: Option<&'static str>,
@@ -4547,7 +4562,7 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
-                        if path == DIGIFLAZZ_WEBHOOK_LOGS {
+                        if matches!(path, DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS) {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let rows = (0..100).map(|index| json!({
                                 "id": format!("log-{index}"), "timestamp": "2026-01-01T00:00:00Z",
@@ -4662,7 +4677,7 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if path == DIGIFLAZZ_WEBHOOK_LOGS {
+        if matches!(path, DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS) {
             assert_eq!(response.as_array().unwrap().len(), 100);
             assert_eq!(response[0]["refId"], "fixture-0");
             assert_eq!(response[99]["id"], "log-99");
