@@ -293,6 +293,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_api_signed_reads_preserve_existing_routes_and_check_transaction() {
+        const SECRET: &str = "fixture-secret-only-for-local-tests";
+        const API_HEADERS: [(&str, &str); 4] = [
+            ("x-open-api-member_id", "fixture-member"),
+            ("x-open-api-api_key", "fixture-api-key"),
+            ("x-open-api-signature", "fixture-signature"),
+            ("x-open-api-ref_id", "fixture-ref"),
+        ];
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream_calls = calls.clone();
+        let source = bind().await;
+        let origin = format!("http://{}", source.local_addr().unwrap());
+        let upstream = Router::new().fallback(move |request: Request| {
+            let calls = upstream_calls.clone();
+            async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let path = request.uri().path();
+                let headers = request.headers();
+                assert_eq!(headers["x-api-v2-proxy-secret"], SECRET);
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+                assert!(!headers.contains_key(header::COOKIE));
+                let query = match path {
+                    "/v2/api/profile" => "source=fixture-profile",
+                    "/v2/api/transactions" => "page=2&limit=3",
+                    "/v2/api/transaction/check" => "trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref",
+                    _ => panic!("unexpected upstream route: {path}"),
+                };
+                assert_eq!(request.uri().query(), Some(query));
+                let valid = API_HEADERS.iter().all(|(name, expected)| {
+                    headers.get(*name).is_some_and(|value| value == *expected)
+                });
+                if !valid {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"message":"Invalid API key"}))).into_response();
+                }
+                Json(json!({"success":true,"route":path,"data":{"trx_id":"fixture-transaction","status":"pending"}})).into_response()
+            }
+        });
+        let source_task = tokio::spawn(async move { axum::serve(source, upstream).await.unwrap() });
+        let edge = bind().await;
+        let base = format!("http://{}/api/v2", edge.local_addr().unwrap());
+        let app = router(
+            PathBuf::new(),
+            PathBuf::new(),
+            public_api::Upstream::new(&origin, SECRET).unwrap(),
+            None,
+        );
+        let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let routes = [
+            ("/api/profile", "source=fixture-profile", "/v2/api/profile"),
+            (
+                "/api/transactions",
+                "page=2&limit=3",
+                "/v2/api/transactions",
+            ),
+            (
+                "/api/transaction/check",
+                "trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref",
+                "/v2/api/transaction/check",
+            ),
+        ];
+        for (path, query, upstream_path) in routes {
+            let url = format!("{base}{path}?{query}");
+            let anonymous = client
+                .get(&url)
+                .header(header::AUTHORIZATION, "Bearer do-not-forward")
+                .header(header::COOKIE, "wb_refresh=do-not-forward")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(anonymous.headers()[header::CACHE_CONTROL], "no-store");
+            let mut request = client
+                .get(&url)
+                .header(header::AUTHORIZATION, "Bearer do-not-forward")
+                .header(header::COOKIE, "wb_refresh=do-not-forward");
+            for (name, value) in API_HEADERS {
+                request = request.header(name, value);
+            }
+            let allowed = request.send().await.unwrap();
+            assert_eq!(allowed.status(), StatusCode::OK, "{path}");
+            assert_eq!(allowed.headers()[header::CACHE_CONTROL], "no-store");
+            let body = allowed.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(body["route"], upstream_path);
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+        let post = client
+            .post(format!("{base}/api/transaction/check?trx_id=fixture"))
+            .send()
+            .await
+            .unwrap();
+        assert!(post.status().is_client_error());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn leaderboard_forwards_bearer_without_forwarding_browser_credentials() {
         const SECRET: &str = "fixture-secret-only-for-local-tests";
         let source = bind().await;
