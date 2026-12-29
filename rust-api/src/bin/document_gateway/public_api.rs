@@ -97,6 +97,18 @@ impl Upstream {
 
 pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
     let mut router = Router::new();
+    for (path, target) in [
+        ("/api/profile", "/v2/api/profile"),
+        ("/api/transactions", "/v2/api/transactions"),
+        ("/api/transaction/check", "/v2/api/transaction/check"),
+    ] {
+        router = router.route(
+            path,
+            get(move |State(upstream): State<Upstream>, request: Request| {
+                forward(upstream, request, target, None, false, false, true)
+            }),
+        );
+    }
     // Report-only deployments rely on the API's bearer permission checks.
     // In combined gateways the account router owns the two overlapping GETs.
     for (path, target) in [
@@ -120,7 +132,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
         router = router.route(
             path,
             get(move |State(upstream): State<Upstream>, request: Request| {
-                forward(upstream, request, target, None, false, true)
+                forward(upstream, request, target, None, false, true, false)
             }),
         );
     }
@@ -135,6 +147,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
                     None,
                     cacheable,
                     path == "/leaderboard",
+                    false,
                 )
             }),
         );
@@ -152,7 +165,16 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
                     {
                         return super::api_not_found().await;
                     }
-                    forward(upstream, request, target, Some(&segment), true, false).await
+                    forward(
+                        upstream,
+                        request,
+                        target,
+                        Some(&segment),
+                        true,
+                        false,
+                        false,
+                    )
+                    .await
                 },
             ),
         );
@@ -167,6 +189,7 @@ async fn forward(
     segment: Option<&str>,
     cacheable: bool,
     forward_authorization: bool,
+    forward_open_api_credentials: bool,
 ) -> Response {
     let (request, _) = request.into_parts();
     let trace = HeaderValue::from_str(&Uuid::new_v4().simple().to_string()).expect("hex trace ID");
@@ -177,6 +200,7 @@ async fn forward(
         segment,
         &trace,
         forward_authorization,
+        forward_open_api_credentials,
     )
     .await
     {
@@ -244,6 +268,7 @@ async fn fetch(
     segment: Option<&str>,
     trace: &HeaderValue,
     forward_authorization: bool,
+    forward_open_api_credentials: bool,
 ) -> anyhow::Result<Response> {
     // The registered route, not client path or forwarding headers, selects the target.
     let mut url = reqwest::Url::parse(&format!("http://{}{target}", upstream.origin))?;
@@ -270,6 +295,18 @@ async fn fetch(
     if forward_authorization {
         for value in request.headers.get_all(header::AUTHORIZATION) {
             outbound = outbound.header(header::AUTHORIZATION, value);
+        }
+    }
+    if forward_open_api_credentials {
+        for name in [
+            "x-open-api-member_id",
+            "x-open-api-api_key",
+            "x-open-api-signature",
+            "x-open-api-ref_id",
+        ] {
+            for value in request.headers.get_all(name) {
+                outbound = outbound.header(name, value);
+            }
         }
     }
     let mut incoming = outbound.send().await?;
