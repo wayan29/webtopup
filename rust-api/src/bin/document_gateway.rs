@@ -317,6 +317,9 @@ mod tests {
                 let query = match path {
                     "/v2/api/categories" => None,
                     "/v2/api/operators" => Some("category=fixture-category"),
+                    "/v2/api/product-types" => {
+                        Some("category=fixture-category&operator=fixture-operator")
+                    }
                     "/v2/api/profile" => Some("source=fixture-profile"),
                     "/v2/api/transactions" => Some("page=2&limit=3"),
                     "/v2/api/transaction/check" => Some("trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref"),
@@ -349,6 +352,11 @@ mod tests {
                 "/api/operators",
                 Some("category=fixture-category"),
                 "/v2/api/operators",
+            ),
+            (
+                "/api/product-types",
+                Some("category=fixture-category&operator=fixture-operator"),
+                "/v2/api/product-types",
             ),
             (
                 "/api/profile",
@@ -393,14 +401,14 @@ mod tests {
             let body = allowed.json::<serde_json::Value>().await.unwrap();
             assert_eq!(body["route"], upstream_path);
         }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 12);
         let post = client
             .post(format!("{base}/api/transaction/check?trx_id=fixture"))
             .send()
             .await
             .unwrap();
         assert!(post.status().is_client_error());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 12);
         edge_task.abort();
         source_task.abort();
     }

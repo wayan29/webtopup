@@ -100,6 +100,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
     for (path, target) in [
         ("/api/categories", "/v2/api/categories"),
         ("/api/operators", "/v2/api/operators"),
+        ("/api/product-types", "/v2/api/product-types"),
         ("/api/profile", "/v2/api/profile"),
         ("/api/transactions", "/v2/api/transactions"),
         ("/api/transaction/check", "/v2/api/transaction/check"),
