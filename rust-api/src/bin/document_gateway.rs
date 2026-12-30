@@ -315,12 +315,13 @@ mod tests {
                 assert!(!headers.contains_key(header::AUTHORIZATION));
                 assert!(!headers.contains_key(header::COOKIE));
                 let query = match path {
-                    "/v2/api/profile" => "source=fixture-profile",
-                    "/v2/api/transactions" => "page=2&limit=3",
-                    "/v2/api/transaction/check" => "trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref",
+                    "/v2/api/categories" => None,
+                    "/v2/api/profile" => Some("source=fixture-profile"),
+                    "/v2/api/transactions" => Some("page=2&limit=3"),
+                    "/v2/api/transaction/check" => Some("trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref"),
                     _ => panic!("unexpected upstream route: {path}"),
                 };
-                assert_eq!(request.uri().query(), Some(query));
+                assert_eq!(request.uri().query(), query);
                 let valid = API_HEADERS.iter().all(|(name, expected)| {
                     headers.get(*name).is_some_and(|value| value == *expected)
                 });
@@ -342,20 +343,28 @@ mod tests {
         let edge_task = tokio::spawn(async move { axum::serve(edge, app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let routes = [
-            ("/api/profile", "source=fixture-profile", "/v2/api/profile"),
+            ("/api/categories", None, "/v2/api/categories"),
+            (
+                "/api/profile",
+                Some("source=fixture-profile"),
+                "/v2/api/profile",
+            ),
             (
                 "/api/transactions",
-                "page=2&limit=3",
+                Some("page=2&limit=3"),
                 "/v2/api/transactions",
             ),
             (
                 "/api/transaction/check",
-                "trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref",
+                Some("trx_id=12345678-1234-4234-8234-123456789abc&ref_id=fixture-ref"),
                 "/v2/api/transaction/check",
             ),
         ];
         for (path, query, upstream_path) in routes {
-            let url = format!("{base}{path}?{query}");
+            let url = match query {
+                Some(query) => format!("{base}{path}?{query}"),
+                None => format!("{base}{path}"),
+            };
             let anonymous = client
                 .get(&url)
                 .header(header::AUTHORIZATION, "Bearer do-not-forward")
@@ -378,14 +387,14 @@ mod tests {
             let body = allowed.json::<serde_json::Value>().await.unwrap();
             assert_eq!(body["route"], upstream_path);
         }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 8);
         let post = client
             .post(format!("{base}/api/transaction/check?trx_id=fixture"))
             .send()
             .await
             .unwrap();
         assert!(post.status().is_client_error());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 8);
         edge_task.abort();
         source_task.abort();
     }
