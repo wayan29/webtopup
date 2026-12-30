@@ -99,6 +99,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
     let mut router = Router::new();
     for (path, target) in [
         ("/api/categories", "/v2/api/categories"),
+        ("/api/operators", "/v2/api/operators"),
         ("/api/profile", "/v2/api/profile"),
         ("/api/transactions", "/v2/api/transactions"),
         ("/api/transaction/check", "/v2/api/transaction/check"),
