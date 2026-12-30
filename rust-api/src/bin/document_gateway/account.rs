@@ -47,6 +47,7 @@ const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/p
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
+const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
 const DIGIFLAZZ_WEBHOOK_CONFIG: &str = "/webhook/digiflazz/config";
@@ -136,6 +137,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
+        | IRS_SELLER_LOGS
         | DIGIFLAZZ_SYNC_SETTINGS
         | DIGIFLAZZ_BALANCE
         | DIGIFLAZZ_INTERNAL_PURCHASES
@@ -229,6 +231,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(IRS_SELLER_LIST, M::GET),
+        route(IRS_SELLER_LOGS, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
         route(DIGIFLAZZ_WEBHOOK_CONFIG, M::GET),
         route(DIGIFLAZZ_WEBHOOK_LOGS, M::GET),
@@ -991,6 +994,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
                         | IRS_SELLER_LIST
+                        | IRS_SELLER_LOGS
                         | DIGIFLAZZ_INTERNAL_PURCHASES
                         | DIGIFLAZZ_WEBHOOK_LOGS
                         | TOKOVOUCHER_WEBHOOK_LOGS
@@ -4690,6 +4694,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn irs_seller_logs_require_manage_vendors_and_stream_history() {
+        for denied in ["viewTransactions", "viewVendors"] {
+            check_staff_read(
+                "/irs-seller/logs",
+                Some("source=admin"),
+                "manageVendors",
+                denied,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
     async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
             "/webhook/digiflazz/logs",
@@ -4718,6 +4735,10 @@ mod tests {
         insufficient: &'static str,
     ) {
         let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
+        let event_logs = matches!(
+            path,
+            IRS_SELLER_LOGS | DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS
+        );
         let balance_field = match path {
             DIGIFLAZZ_BALANCE => Some("username"),
             TOKOVOUCHER_BALANCE => Some("memberCode"),
@@ -4750,7 +4771,7 @@ mod tests {
                         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR);
                         assert_eq!(uri.query(), query);
-                        if matches!(path, DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS) {
+                        if event_logs {
                             assert_eq!(headers["x-webtopup-session-id"], SID);
                             let rows = (0..100).map(|index| json!({
                                 "id": format!("log-{index}"), "timestamp": "2026-01-01T00:00:00Z",
@@ -4865,7 +4886,7 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         let response = allowed.json::<Value>().await.unwrap();
-        if matches!(path, DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS) {
+        if event_logs {
             assert_eq!(response.as_array().unwrap().len(), 100);
             assert_eq!(response[0]["refId"], "fixture-0");
             assert_eq!(response[99]["id"], "log-99");
