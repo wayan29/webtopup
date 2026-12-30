@@ -831,10 +831,10 @@ export default function AdminTransactions() {
                 params: Object.fromEntries(
                     Object.entries(appliedFilters).filter(([, value]) => value)
                 ),
-                responseType: 'blob'
             } as const;
-            const response = await apiV2
-                .get('/transactions/admin/export', exportConfig);
+            const response = await stepUp.run('exports.sensitive', (config) =>
+                apiV2.get<string>('/transactions/admin/export', { ...exportConfig, ...config } as never),
+            );
 
             const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
@@ -845,8 +845,13 @@ export default function AdminTransactions() {
             link.click();
             link.remove();
             URL.revokeObjectURL(url);
-        } catch (error: any) {
-            setErrorMessage(error.response?.data?.message || 'Gagal export CSV transaksi');
+        } catch (error: unknown) {
+            const stepUpMessage = stepUpActionErrorMessage(error, '');
+            if (stepUpMessage === null) {
+                setErrorMessage('');
+            } else {
+                setErrorMessage(stepUpMessage || 'Gagal export CSV transaksi');
+            }
         } finally {
             setExporting(false);
         }

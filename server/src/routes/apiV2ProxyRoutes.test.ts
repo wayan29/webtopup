@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
+import jwt from 'jsonwebtoken';
 import {
     CRITICAL_IDEMPOTENT_ROUTE_PATTERNS,
     isCriticalIdempotentMutation,
@@ -490,4 +491,108 @@ test('step-up gateway forwards actionGroup unchanged for Rust validation', async
     for (const header of ['x-step-up-token', 'x-step-up-group', 'x-webtopup-step-up-token', 'x-webtopup-step-up-group']) {
         assert.equal(forwarded[0].headers.has(header), false, header);
     }
+});
+
+test('transaction export requires session-bound sensitive step-up in the Bun fallback', async (t) => {
+    const originalFetch = globalThis.fetch;
+    const originalSecret = process.env.API_V2_PROXY_SECRET;
+    const originalUpstream = process.env.API_V2_UPSTREAM_URL;
+    const originalOrigins = process.env.CORS_ORIGINS;
+    const originalJwtSecret = process.env.JWT_SECRET;
+    const jwtSecret = 'transaction-export-step-up-secret-for-test-only';
+    const actor = '12345678-1234-4234-8234-123456789abc';
+    const sid = '12345678-1234-4234-8234-123456789abd';
+    process.env.API_V2_PROXY_SECRET = 'transaction-export-gateway-secret-for-test';
+    process.env.API_V2_UPSTREAM_URL = 'http://127.0.0.1:9010';
+    process.env.CORS_ORIGINS = 'http://localhost:9006';
+    process.env.JWT_SECRET = jwtSecret;
+    let permissions = ['viewTransactions'];
+    const forwarded: Array<{ url: string; headers: Headers }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.endsWith('/v2/internal/auth/admit')) {
+            return new Response(JSON.stringify({
+                user: { id: actor, email: 'staff@example.test', role: 'admin', permissions },
+                sessionId: sid,
+                admissionKind: 'ordinary',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        forwarded.push({ url, headers });
+        return new Response('\uFEFFinvoice,status\nfixture-invoice,pending\n', {
+            status: 200,
+            headers: {
+                'content-type': 'text/csv; charset=utf-8',
+                'content-disposition': 'attachment; filename="admin-transactions-fixture.csv"',
+            },
+        });
+    }) as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    t.after(async () => {
+        await app.close();
+        globalThis.fetch = originalFetch;
+        if (originalSecret === undefined) delete process.env.API_V2_PROXY_SECRET;
+        else process.env.API_V2_PROXY_SECRET = originalSecret;
+        if (originalUpstream === undefined) delete process.env.API_V2_UPSTREAM_URL;
+        else process.env.API_V2_UPSTREAM_URL = originalUpstream;
+        if (originalOrigins === undefined) delete process.env.CORS_ORIGINS;
+        else process.env.CORS_ORIGINS = originalOrigins;
+        if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = originalJwtSecret;
+    });
+    await app.register(cookie);
+    await app.register(apiV2ProxyRoutes, { prefix: '/api/v2', authRateLimit: async () => undefined });
+
+    const signGrant = (grantSid = sid, actionGroup = 'exports.sensitive') => jwt.sign({
+        sub: actor,
+        sid: grantSid,
+        actionGroup,
+        purpose: 'step-up',
+    }, jwtSecret, { algorithm: 'HS256', expiresIn: '5m', jwtid: 'fixture-transaction-export-step-up' });
+    const url = '/api/v2/transactions/admin/export?status=pending&search=fixture';
+    const baseHeaders = { authorization: 'Bearer fixture-access-token', origin: 'http://localhost:9006' };
+
+    const noGrant = await app.inject({ method: 'GET', url, headers: baseHeaders });
+    assert.equal(noGrant.statusCode, 403);
+    assert.equal(noGrant.json().error.code, 'AUTH_STEP_UP_REQUIRED');
+    assert.equal(forwarded.length, 0);
+
+    const wrongGroup = await app.inject({
+        method: 'GET', url,
+        headers: { ...baseHeaders, 'x-step-up-token': signGrant(sid, 'finance.refund') },
+    });
+    assert.equal(wrongGroup.statusCode, 403);
+    assert.equal(forwarded.length, 0);
+
+    const wrongSession = await app.inject({
+        method: 'GET', url,
+        headers: { ...baseHeaders, 'x-step-up-token': signGrant(actor) },
+    });
+    assert.equal(wrongSession.statusCode, 403);
+    assert.equal(forwarded.length, 0);
+
+    permissions = [];
+    const noPermission = await app.inject({
+        method: 'GET', url,
+        headers: { ...baseHeaders, 'x-step-up-token': signGrant() },
+    });
+    assert.equal(noPermission.statusCode, 403);
+    assert.equal(forwarded.length, 0);
+
+    permissions = ['viewTransactions'];
+    const validGrant = signGrant();
+    const allowed = await app.inject({
+        method: 'GET', url,
+        headers: { ...baseHeaders, 'x-step-up-token': validGrant },
+    });
+    assert.equal(allowed.statusCode, 200);
+    assert.equal(allowed.headers['content-type'], 'text/csv; charset=utf-8');
+    assert.equal(allowed.headers['content-disposition'], 'attachment; filename="admin-transactions-fixture.csv"');
+    assert.match(allowed.body, /fixture-invoice,pending/);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].url, 'http://127.0.0.1:9010/v2/transactions/admin/export?status=pending&search=fixture');
+    assert.equal(forwarded[0].headers.get('x-webtopup-step-up-group'), 'exports.sensitive');
+    assert.equal(forwarded[0].headers.has('x-step-up-token'), false);
+    assert.equal(forwarded[0].headers.has('x-webtopup-step-up-token'), false);
 });
