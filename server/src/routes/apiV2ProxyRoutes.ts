@@ -1571,6 +1571,7 @@ const proxyUnlock = async (request: AuthRequest, reply: FastifyReply) => {
     app.post('/transactions/:id/refund', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('finance.refund'), requireCriticalIdempotencyKey] }, proxyRequest);
     app.post('/transactions/:id/recheck', { preHandler: [authenticate, hasPermission('processManualTransaction')] }, proxyRequest);
     app.put('/transactions/:id/status', { preHandler: [authenticate, hasPermission('processManualTransaction'), requireStepUp('transactions.manual')] }, proxyRequest);
+    app.get('/transactions/admin/export', { preHandler: [authenticate, hasPermission('viewTransactions'), requireStepUp('exports.sensitive')] }, proxyRequest);
     app.all('/transactions', { preHandler: [authenticate] }, proxyRequest);
     app.all('/transactions/*', { preHandler: [authenticate, hasPermission('viewTransactions')] }, proxyRequest);
     app.get('/teams/admin/audit-logs', { preHandler: [authenticate, hasPermission('manageTeam')] }, proxyRequest);
