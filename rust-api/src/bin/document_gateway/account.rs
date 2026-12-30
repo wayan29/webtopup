@@ -46,6 +46,7 @@ const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/opera
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
+const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
@@ -137,6 +138,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
+        | DIGIFLAZZ_SELLER_LOGS
         | IRS_SELLER_LOGS
         | DIGIFLAZZ_SYNC_SETTINGS
         | DIGIFLAZZ_BALANCE
@@ -230,6 +232,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
+        route(DIGIFLAZZ_SELLER_LOGS, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
@@ -993,6 +996,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                         | DEPOSIT_ADMIN_ALL
                         | TEAM_ADMIN_LIST
                         | DIGIFLAZZ_SELLER_LIST
+                        | DIGIFLAZZ_SELLER_LOGS
                         | IRS_SELLER_LIST
                         | IRS_SELLER_LOGS
                         | DIGIFLAZZ_INTERNAL_PURCHASES
@@ -4707,6 +4711,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_seller_logs_require_manage_vendors_and_stream_history() {
+        check_staff_read(
+            DIGIFLAZZ_SELLER_LOGS,
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+    #[tokio::test]
     async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
             "/webhook/digiflazz/logs",
@@ -4737,7 +4751,10 @@ mod tests {
         let large_list = matches!(path, TOKOVOUCHER_PRODUCTS | TOKOVOUCHER_SEARCH);
         let event_logs = matches!(
             path,
-            IRS_SELLER_LOGS | DIGIFLAZZ_WEBHOOK_LOGS | TOKOVOUCHER_WEBHOOK_LOGS
+            IRS_SELLER_LOGS
+                | DIGIFLAZZ_SELLER_LOGS
+                | DIGIFLAZZ_WEBHOOK_LOGS
+                | TOKOVOUCHER_WEBHOOK_LOGS
         );
         let balance_field = match path {
             DIGIFLAZZ_BALANCE => Some("username"),

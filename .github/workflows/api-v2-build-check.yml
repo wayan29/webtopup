@@ -78,6 +78,7 @@ jobs:
           cargo test --locked --bin document_gateway vendor_detail_requires_manage_vendors_and_hides_credentials
           cargo test --locked --bin document_gateway digiflazz_internal_purchases_requires_manage_vendors_and_forwards_limit
           cargo test --locked --bin document_gateway digiflazz_seller_list_requires_view_transactions_and_forwards_filters
+          cargo test --locked --bin document_gateway digiflazz_seller_logs_require_manage_vendors_and_stream_history
           cargo test --locked --bin document_gateway irs_seller_list_requires_view_transactions_and_forwards_identity
           cargo test --locked --bin document_gateway irs_seller_logs_require_manage_vendors_and_stream_history
           cargo test --locked --bin document_gateway tokovoucher_categories_requires_manage_vendors_and_forwards_response
