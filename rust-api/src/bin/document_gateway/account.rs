@@ -1223,7 +1223,7 @@ mod tests {
                         (
                             StatusCode::OK,
                             response_headers,
-                            "invoice,status\\nfixture-invoice,pending\\n",
+                            "invoice,status\nfixture-invoice,pending\n",
                         )
                     }
                 }),
@@ -1302,7 +1302,7 @@ mod tests {
         );
         assert_eq!(
             response.text().await.unwrap(),
-            "invoice,status\\nfixture-invoice,pending\\n"
+            "invoice,status\nfixture-invoice,pending\n"
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         for query in [NON_CSV_QUERY, MISSING_CONTENT_TYPE_QUERY] {
