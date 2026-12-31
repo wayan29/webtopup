@@ -71,6 +71,7 @@ jobs:
         run: |
           cargo test --locked --bin document_gateway digiflazz_sync_settings_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway digiflazz_settings_reads_require_vendor_view_and_forward_only_masked_key
+          cargo test --locked --bin document_gateway digiflazz_pricelist_requires_vendor_view_and_forwards_filters
           cargo test --locked --bin document_gateway open_api_signed_reads_preserve_existing_routes_and_check_transaction
           cargo test --locked --bin document_gateway member_api_key_read_requires_admitted_member_identity
           cargo test --locked --bin document_gateway digiflazz_webhook_config_requires_manage_vendors_and_returns_masked_secret
