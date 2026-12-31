@@ -103,6 +103,10 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
             && user_permissions
                 .iter()
                 .any(|permission| permission == "manageVendors"))
+        || (required == "viewDeposits"
+            && user_permissions
+                .iter()
+                .any(|permission| permission == "approveDeposits"))
 }
 
 fn list_permission(path: &str) -> Option<&'static str> {
@@ -1546,10 +1550,10 @@ mod tests {
                 post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
                     assert_eq!(body["path"], PATH);
-                    let permissions = if headers[header::AUTHORIZATION] == "Bearer deposits" {
-                        vec!["viewDeposits"]
-                    } else {
-                        vec!["viewProducts"]
+                    let permissions = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                        "Bearer deposits" => vec!["viewDeposits"],
+                        "Bearer approve" => vec!["approveDeposits"],
+                        _ => vec!["viewProducts"],
                     };
                     Json(json!({"user":{"id":ACTOR_ID,"email":"staff@example.test","role":"admin","permissions":permissions},"sessionId":SESSION_ID,"admissionKind":"ordinary"}))
                 }),
@@ -1617,6 +1621,17 @@ mod tests {
         assert_eq!(body["user"]["id"], ACTOR_ID);
         assert_eq!(body["summary"]["pending"], 3);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let approve_only = client
+            .get(&url)
+            .bearer_auth("approve")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(approve_only.status(), StatusCode::OK);
+        let body = approve_only.json::<Value>().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         edge_task.abort();
         source_task.abort();
     }
