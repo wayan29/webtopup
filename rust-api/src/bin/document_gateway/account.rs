@@ -32,6 +32,7 @@ const PRODUCT_TYPE_DETAIL: &str = "/product-types/admin/{id}";
 const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
 const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
+const OPEN_API_KEY: &str = "/api/key";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const TEAM_DETAIL: &str = "/teams/{id}";
@@ -123,7 +124,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         OPERATOR_DETAIL => Some("viewProducts"),
         PRODUCT_TYPE_DETAIL => Some("viewProducts"),
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
-        PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
+        PAYMENT_METHODS_ACTIVE | OPEN_API_KEY => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL | TEAM_ADMIN_LIST => Some("viewTeam"),
@@ -215,6 +216,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PRODUCT_TYPE_DETAIL, M::GET),
         route("/auth/me", M::GET),
         route("/auth/2fa/status", M::GET),
+        route(OPEN_API_KEY, M::GET),
         route(NOTIFICATION_SUMMARY, M::GET),
         route(STUCK_TRANSACTIONS, M::GET),
         route(PAYMENT_METHODS_ACTIVE, M::GET),
@@ -828,6 +830,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             | "/users/me/login-activity"
             | "/users/me/profile"
             | "/users/me/password"
+            | OPEN_API_KEY
     ) && identity.user.role != "member"
     {
         return message(
@@ -2282,6 +2285,99 @@ mod tests {
                 format!(r#"{{"user":{{"id":"{ACTOR}","role":"{role}"}}}}"#).as_bytes()
             );
         }
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn member_api_key_read_requires_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app_calls = calls.clone();
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], "/api/key");
+                    let role = if headers[header::AUTHORIZATION] == "Bearer member" {
+                        "member"
+                    } else {
+                        "cs"
+                    };
+                    Json(json!({
+                        "user":{"id":ACTOR,"email":"member@example.test","role":role},
+                        "sessionId":SID,
+                        "admissionKind":"ordinary"
+                    }))
+                }),
+            )
+            .route(
+                "/v2/api/key",
+                axum::routing::get(move |headers: HeaderMap| {
+                    let calls = app_calls.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(
+                            headers["x-api-v2-proxy-secret"],
+                            "fixture-secret-only-for-local-tests"
+                        );
+                        assert!(!headers.contains_key(header::COOKIE));
+                        Json(json!({
+                            "memberId":"fixture-member",
+                            "hasApiKey":true,
+                            "apiKey":"fixture-api-key",
+                            "secret":null,
+                            "hasSecret":true
+                        }))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "api-key-read".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let missing = client.get(format!("{base}/api/key")).send().await.unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        let staff = client
+            .get(format!("{base}/api/key"))
+            .bearer_auth("staff")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(staff.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let member = client
+            .get(format!("{base}/api/key"))
+            .bearer_auth("member")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(member.status(), StatusCode::OK);
+        let payload = member.json::<Value>().await.unwrap();
+        assert_eq!(payload["memberId"], "fixture-member");
+        assert_eq!(payload["apiKey"], "fixture-api-key");
+        assert_eq!(payload["secret"], Value::Null);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
         source_task.abort();
     }
 
