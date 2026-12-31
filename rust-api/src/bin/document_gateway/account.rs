@@ -52,6 +52,7 @@ const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
 const DIGIFLAZZ_SETTINGS: &str = "/vendors/digiflazz/settings";
+const DIGIFLAZZ_PRICELIST: &str = "/vendors/digiflazz/pricelist";
 const DIGIFLAZZ_WEBHOOK_CONFIG: &str = "/webhook/digiflazz/config";
 const DIGIFLAZZ_WEBHOOK_LOGS: &str = "/webhook/digiflazz/logs";
 const TOKOVOUCHER_WEBHOOK_LOGS: &str = "/webhook/tokovoucher/logs";
@@ -160,7 +161,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | VENDOR_HEALTH_EXPORT
         | VENDOR_HEALTH_SNAPSHOT
         | VENDOR_STATS => Some("manageVendors"),
-        DIGIFLAZZ_SETTINGS | TOKOVOUCHER_SETTINGS => Some("viewVendors"),
+        DIGIFLAZZ_SETTINGS | TOKOVOUCHER_SETTINGS | DIGIFLAZZ_PRICELIST => Some("viewVendors"),
         DIGIFLAZZ_WEBHOOK_CONFIG => Some("manageVendors"),
         _ => None,
     }
@@ -238,6 +239,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(IRS_SELLER_LIST, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
+        route(DIGIFLAZZ_PRICELIST, M::GET),
         route(DIGIFLAZZ_WEBHOOK_CONFIG, M::GET),
         route(DIGIFLAZZ_WEBHOOK_LOGS, M::GET),
         route(TOKOVOUCHER_WEBHOOK_CONFIG, M::GET),
@@ -4379,6 +4381,16 @@ mod tests {
         source_task.abort();
     }
 
+    #[tokio::test]
+    async fn digiflazz_pricelist_requires_vendor_view_and_forwards_filters() {
+        check_staff_read(
+            "/vendors/digiflazz/pricelist",
+            Some("page=2&limit=25&category=Games&brand=Acme&sku=SKU-1&search=promo"),
+            "viewVendors",
+            "viewProducts",
+        )
+        .await;
+    }
     #[tokio::test]
     async fn digiflazz_settings_reads_require_vendor_view_and_forward_only_masked_key() {
         const PATH: &str = "/vendors/digiflazz/settings";
