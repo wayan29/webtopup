@@ -1145,6 +1145,8 @@ mod tests {
     async fn admin_transactions_export_requires_view_transactions_and_bound_step_up() {
         const PATH: &str = "/transactions/admin/export";
         const QUERY: &str = "status=pending&search=fixture";
+        const NON_CSV_QUERY: &str = "status=pending&fixture=non-csv";
+        const MISSING_CONTENT_TYPE_QUERY: &str = "status=pending&fixture=missing-content-type";
         const ACTOR_ID: &str = ACTOR;
         const SESSION_ID: &str = SID;
         assert_eq!(list_permission(PATH), Some("viewTransactions"));
@@ -1195,17 +1197,32 @@ mod tests {
                     let token = upstream_token.clone();
                     async move {
                         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        assert_eq!(uri.query(), Some(QUERY));
+                        let content_type = match uri.query() {
+                            Some(query) if query == QUERY => Some("text/csv; charset=utf-8"),
+                            Some(query) if query == NON_CSV_QUERY => Some("application/json"),
+                            Some(query) if query == MISSING_CONTENT_TYPE_QUERY => None,
+                            unexpected => panic!("unexpected export fixture query: {unexpected:?}"),
+                        };
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR_ID);
                         assert_eq!(headers["x-webtopup-session-id"], SESSION_ID);
                         assert_eq!(headers["x-webtopup-step-up-group"], "exports.sensitive");
                         assert_eq!(headers["x-webtopup-step-up-token"], token);
+                        let mut response_headers = HeaderMap::new();
+                        if let Some(content_type) = content_type {
+                            response_headers.insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static(content_type),
+                            );
+                        }
+                        response_headers.insert(
+                            header::CONTENT_DISPOSITION,
+                            HeaderValue::from_static(
+                                "attachment; filename=\"admin-transactions-fixture.csv\"",
+                            ),
+                        );
                         (
                             StatusCode::OK,
-                            [
-                                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-                                (header::CONTENT_DISPOSITION, "attachment; filename=\"admin-transactions-fixture.csv\""),
-                            ],
+                            response_headers,
                             "invoice,status\\nfixture-invoice,pending\\n",
                         )
                     }
@@ -1276,10 +1293,29 @@ mod tests {
         );
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"admin-transactions-fixture.csv\""
+        );
+        assert_eq!(
             response.text().await.unwrap(),
             "invoice,status\\nfixture-invoice,pending\\n"
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for query in [NON_CSV_QUERY, MISSING_CONTENT_TYPE_QUERY] {
+            let invalid_response = client
+                .get(format!("{base}{PATH}?{query}"))
+                .bearer_auth("transactions")
+                .header("x-step-up-token", &valid_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(invalid_response.status(), StatusCode::BAD_GATEWAY);
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         let post = client
             .post(&url)
             .bearer_auth("transactions")
@@ -1288,7 +1324,7 @@ mod tests {
             .await
             .unwrap();
         assert!(post.status().is_client_error());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         edge_task.abort();
         source_task.abort();
     }
