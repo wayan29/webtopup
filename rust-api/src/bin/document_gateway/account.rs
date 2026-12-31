@@ -4384,7 +4384,7 @@ mod tests {
     #[tokio::test]
     async fn digiflazz_pricelist_requires_vendor_view_and_forwards_filters() {
         check_staff_read(
-            "/vendors/digiflazz/pricelist",
+            DIGIFLAZZ_PRICELIST,
             Some("page=2&limit=25&category=Games&brand=Acme&sku=SKU-1&search=promo"),
             "viewVendors",
             "viewProducts",
