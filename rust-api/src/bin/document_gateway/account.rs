@@ -578,6 +578,8 @@ fn stream_csv_response(upstream: reqwest::Response) -> Response {
     let status = upstream.status();
     let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let content_disposition = upstream.headers().get(header::CONTENT_DISPOSITION).cloned();
+    let export_limit = upstream.headers().get("x-export-limit").cloned();
+    let export_truncated = upstream.headers().get("x-export-truncated").cloned();
     let stream = futures_util::stream::try_unfold(upstream, |mut response| async move {
         match response.chunk().await? {
             Some(chunk) => Ok::<_, reqwest::Error>(Some((chunk, response))),
@@ -593,6 +595,16 @@ fn stream_csv_response(upstream: reqwest::Response) -> Response {
         response
             .headers_mut()
             .insert(header::CONTENT_DISPOSITION, value);
+    }
+    if let Some(value) = export_limit {
+        response
+            .headers_mut()
+            .insert(header::HeaderName::from_static("x-export-limit"), value);
+    }
+    if let Some(value) = export_truncated {
+        response
+            .headers_mut()
+            .insert(header::HeaderName::from_static("x-export-truncated"), value);
     }
     response
         .headers_mut()
@@ -1345,6 +1357,7 @@ mod tests {
     async fn audit_logs_export_requires_manage_team_and_bound_step_up() {
         const PATH: &str = "/audit-logs/export";
         const QUERY: &str = "from=fixture&action=read&limit=50";
+        const TRUNCATED_QUERY: &str = "from=fixture&truncated=true";
         const ACTOR_ID: &str = ACTOR;
         const SESSION_ID: &str = SID;
         assert_eq!(list_permission(PATH), Some("manageTeam"));
@@ -1395,17 +1408,32 @@ mod tests {
                     let token = upstream_token.clone();
                     async move {
                         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        assert_eq!(uri.query(), Some(QUERY));
+                        let truncated = match uri.query() {
+                            Some(QUERY) => false,
+                            Some(TRUNCATED_QUERY) => true,
+                            unexpected => panic!("unexpected audit export fixture query: {unexpected:?}"),
+                        };
                         assert_eq!(headers["x-webtopup-user-id"], ACTOR_ID);
                         assert_eq!(headers["x-webtopup-session-id"], SESSION_ID);
                         assert_eq!(headers["x-webtopup-step-up-group"], "exports.sensitive");
                         assert_eq!(headers["x-webtopup-step-up-token"], token);
+                        let mut response_headers = HeaderMap::new();
+                        response_headers.insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("text/csv; charset=utf-8"),
+                        );
+                        response_headers.insert(
+                            header::CONTENT_DISPOSITION,
+                            HeaderValue::from_static("attachment; filename=\"audit-fixture.csv\""),
+                        );
+                        response_headers.insert("x-export-limit", HeaderValue::from_static("5000"));
+                        response_headers.insert(
+                            "x-export-truncated",
+                            HeaderValue::from_static(if truncated { "true" } else { "false" }),
+                        );
                         (
                             StatusCode::OK,
-                            [
-                                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-                                (header::CONTENT_DISPOSITION, "attachment; filename=\"audit-fixture.csv\""),
-                            ],
+                            response_headers,
                             "timestamp,action\nfixture,read\n",
                         )
                     }
@@ -1475,11 +1503,23 @@ mod tests {
             response.headers()[header::CONTENT_DISPOSITION],
             "attachment; filename=\"audit-fixture.csv\""
         );
+        assert_eq!(response.headers()["x-export-limit"], "5000");
+        assert_eq!(response.headers()["x-export-truncated"], "false");
         assert_eq!(
             response.text().await.unwrap(),
             "timestamp,action\nfixture,read\n"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let truncated_response = client
+            .get(format!("{base}{PATH}?{TRUNCATED_QUERY}"))
+            .bearer_auth("audit")
+            .header("x-step-up-token", &valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(truncated_response.status(), StatusCode::OK);
+        assert_eq!(truncated_response.headers()["x-export-limit"], "5000");
+        assert_eq!(truncated_response.headers()["x-export-truncated"], "true");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         edge_task.abort();
         source_task.abort();
     }
