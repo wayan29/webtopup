@@ -2289,6 +2289,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn member_api_key_read_requires_admitted_member_identity() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app_calls = calls.clone();
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], "/api/key");
+                    let role = if headers[header::AUTHORIZATION] == "Bearer member" {
+                        "member"
+                    } else {
+                        "cs"
+                    };
+                    Json(json!({
+                        "user":{"id":ACTOR,"email":"member@example.test","role":role},
+                        "sessionId":SID,
+                        "admissionKind":"ordinary"
+                    }))
+                }),
+            )
+            .route(
+                "/v2/api/key",
+                axum::routing::get(move |headers: HeaderMap| {
+                    let calls = app_calls.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(
+                            headers["x-api-v2-proxy-secret"],
+                            "fixture-secret-only-for-local-tests"
+                        );
+                        assert!(!headers.contains_key(header::COOKIE));
+                        Json(json!({
+                            "memberId":"fixture-member",
+                            "hasApiKey":true,
+                            "apiKey":"fixture-api-key",
+                            "secret":null,
+                            "hasSecret":true
+                        }))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "api-key-read".into(), 50).unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let missing = client.get(format!("{base}/api/key")).send().await.unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        let staff = client
+            .get(format!("{base}/api/key"))
+            .bearer_auth("staff")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(staff.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let member = client
+            .get(format!("{base}/api/key"))
+            .bearer_auth("member")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(member.status(), StatusCode::OK);
+        let payload = member.json::<Value>().await.unwrap();
+        assert_eq!(payload["memberId"], "fixture-member");
+        assert_eq!(payload["apiKey"], "fixture-api-key");
+        assert_eq!(payload["secret"], Value::Null);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
     async fn member_profile_reads_forward_only_admitted_member_identity() {
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", upstream.local_addr().unwrap());
