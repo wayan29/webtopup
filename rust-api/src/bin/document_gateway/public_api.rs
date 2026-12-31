@@ -101,6 +101,7 @@ pub(super) fn router(upstream: Upstream, account_routes: bool) -> Router {
         ("/api/categories", "/v2/api/categories"),
         ("/api/operators", "/v2/api/operators"),
         ("/api/product-types", "/v2/api/product-types"),
+        ("/api/products", "/v2/api/products"),
         ("/api/profile", "/v2/api/profile"),
         ("/api/transactions", "/v2/api/transactions"),
         ("/api/transaction/check", "/v2/api/transaction/check"),
