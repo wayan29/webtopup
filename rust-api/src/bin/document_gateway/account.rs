@@ -32,6 +32,7 @@ const PRODUCT_TYPE_DETAIL: &str = "/product-types/admin/{id}";
 const NOTIFICATION_SUMMARY: &str = "/notifications/admin/summary";
 const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
+const OPEN_API_KEY: &str = "/api/key";
 const PROMO_REPORT: &str = "/reports/promo";
 const AUDIT_LOGS: &str = "/audit-logs";
 const TEAM_DETAIL: &str = "/teams/{id}";
@@ -123,7 +124,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         OPERATOR_DETAIL => Some("viewProducts"),
         PRODUCT_TYPE_DETAIL => Some("viewProducts"),
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
-        PAYMENT_METHODS_ACTIVE => Some("__authenticated"),
+        PAYMENT_METHODS_ACTIVE | OPEN_API_KEY => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
         PROMO_REPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL | TEAM_ADMIN_LIST => Some("viewTeam"),
@@ -215,6 +216,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(PRODUCT_TYPE_DETAIL, M::GET),
         route("/auth/me", M::GET),
         route("/auth/2fa/status", M::GET),
+        route(OPEN_API_KEY, M::GET),
         route(NOTIFICATION_SUMMARY, M::GET),
         route(STUCK_TRANSACTIONS, M::GET),
         route(PAYMENT_METHODS_ACTIVE, M::GET),
@@ -828,6 +830,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
             | "/users/me/login-activity"
             | "/users/me/profile"
             | "/users/me/password"
+            | OPEN_API_KEY
     ) && identity.user.role != "member"
     {
         return message(
