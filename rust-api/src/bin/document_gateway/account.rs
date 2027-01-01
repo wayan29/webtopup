@@ -5617,6 +5617,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn irs_seller_mappings_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/irs-seller/mappings",
+            Some("page=2&limit=25&search=synthetic"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn digiflazz_seller_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
             DIGIFLAZZ_SELLER_LOGS,
