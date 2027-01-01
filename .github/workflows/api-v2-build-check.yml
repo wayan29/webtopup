@@ -62,6 +62,10 @@ jobs:
         working-directory: rust-api
         run: cargo test --locked --bin webtopup-rust-api team_list_access_requires_staff_permission_and_matching_session
 
+      - name: Check vendor permission isolation
+        working-directory: rust-api
+        run: cargo test --locked --bin webtopup-rust-api vendor_admin_permission_requires_manage_vendors_or_owner
+
       - name: Test Axum gateway public reads (excluding checkout/order tests)
         if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         working-directory: rust-api
@@ -98,6 +102,7 @@ jobs:
           cargo test --locked --bin document_gateway irs_seller_list_requires_view_transactions_and_forwards_identity
           cargo test --locked --bin document_gateway irs_seller_logs_require_manage_vendors_and_stream_history
           cargo test --locked --bin document_gateway irs_seller_mappings_requires_manage_vendors_and_forwards_query
+          cargo test --locked --bin document_gateway irs_seller_settings_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway digiflazz_seller_settings_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway digiflazz_callback_scheduler_config_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway tokovoucher_categories_requires_manage_vendors_and_forwards_response

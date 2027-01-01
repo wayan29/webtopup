@@ -37,7 +37,7 @@ fn config_string_array(value: &Value, key: &str) -> Vec<String> {
 
 pub async fn settings(headers: HeaderMap, State(state): State<Arc<AppState>>) -> Response {
     if let Err(response) =
-        crate::security::require_sql_permission(&headers, &state, "manageSettings").await
+        crate::security::require_sql_permission(&headers, &state, "manageVendors").await
     {
         return response;
     }
