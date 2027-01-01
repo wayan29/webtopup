@@ -51,6 +51,9 @@ jobs:
       - name: Test transaction export step-up fallback (synthetic only)
         run: node --import tsx --test --test-name-pattern='transaction export requires session-bound sensitive step-up' server/src/routes/apiV2ProxyRoutes.test.ts
 
+      - name: Test step-up parser handles Blob errors
+        run: node --import tsx --test client/src/auth/stepUp.test.ts
+
       - name: Check catalog audit dashboard fields
         working-directory: rust-api
         run: cargo test --locked --bin webtopup-rust-api catalog_audit_matches_dashboard_fields
@@ -86,6 +89,7 @@ jobs:
           cargo test --locked --bin document_gateway admin_transactions_export_requires_view_transactions_and_bound_step_up
           cargo test --locked --bin document_gateway audit_logs_export_requires_manage_team_and_bound_step_up
           cargo test --locked --bin document_gateway deposit_queue_snapshot_requires_view_deposits_and_forwards_context
+          cargo test --locked --bin document_gateway sales_report_export_requires_view_reports_and_bound_step_up
           cargo test --locked --bin document_gateway digiflazz_seller_logs_require_manage_vendors_and_stream_history
           cargo test --locked --bin document_gateway irs_seller_list_requires_view_transactions_and_forwards_identity
           cargo test --locked --bin document_gateway irs_seller_logs_require_manage_vendors_and_stream_history

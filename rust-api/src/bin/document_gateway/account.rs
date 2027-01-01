@@ -36,6 +36,7 @@ const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const OPEN_API_KEY: &str = "/api/key";
 const PROMO_REPORT: &str = "/reports/promo";
+const SALES_REPORT_EXPORT: &str = "/reports/sales/export";
 const AUDIT_LOGS: &str = "/audit-logs";
 const AUDIT_LOGS_EXPORT: &str = "/audit-logs/export";
 const TEAM_DETAIL: &str = "/teams/{id}";
@@ -137,7 +138,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
         PAYMENT_METHODS_ACTIVE | OPEN_API_KEY => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
-        PROMO_REPORT => Some("viewReports"),
+        PROMO_REPORT | SALES_REPORT_EXPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL | TEAM_ADMIN_LIST => Some("viewTeam"),
         AUDIT_LOGS_EXPORT
         | TEAM_ADMIN_AUDIT_LOGS
@@ -205,6 +206,11 @@ const AUDIT_LOGS_EXPORT_ROUTE: Route = Route {
     method: MethodFilter::GET,
     group: Some("exports.sensitive"),
 };
+const SALES_REPORT_EXPORT_ROUTE: Route = Route {
+    path: SALES_REPORT_EXPORT,
+    method: MethodFilter::GET,
+    group: Some("exports.sensitive"),
+};
 
 fn route(path: &'static str, method: MethodFilter) -> Route {
     Route {
@@ -246,6 +252,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(STUCK_TRANSACTIONS, M::GET),
         route(PAYMENT_METHODS_ACTIVE, M::GET),
         route(PROMO_REPORT, M::GET),
+        SALES_REPORT_EXPORT_ROUTE,
         route(AUDIT_LOGS, M::GET),
         AUDIT_LOGS_EXPORT_ROUTE,
         route(TEAM_DETAIL, M::GET),
@@ -1062,6 +1069,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                             | DEPOSIT_ADMIN_EXPORT
                             | TRANSACTION_ADMIN_EXPORT
                             | AUDIT_LOGS_EXPORT
+                            | SALES_REPORT_EXPORT
                     ) && status.is_success()
                     {
                         if single(upstream.headers(), "content-type").is_some_and(is_csv) {
@@ -1172,6 +1180,159 @@ mod tests {
     const SID: &str = "12345678-1234-4234-8234-123456789abd";
     const KEY: &[u8] = b"fixture-jwt-secret-only-for-local-tests";
     const AVATAR: &str = "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\n\r\nfixture\r\n--fixture--\r\n";
+
+    #[tokio::test]
+    async fn sales_report_export_requires_view_reports_and_bound_step_up() {
+        const PATH: &str = "/reports/sales/export";
+        const QUERY: &str = "startDate=2027-01-01&endDate=2027-01-31";
+        const ACTOR_ID: &str = ACTOR;
+        const SESSION_ID: &str = SID;
+        assert_eq!(list_permission(PATH), Some("viewReports"));
+
+        let now = chrono::Utc::now().timestamp();
+        let token = |group: &str, sid: &str| {
+            jsonwebtoken::encode(
+                &jsonwebtoken::Header::default(),
+                &json!({
+                    "sub": ACTOR_ID,
+                    "sid": sid,
+                    "actionGroup": group,
+                    "purpose": "step-up",
+                    "iat": now - 1,
+                    "exp": now + 60,
+                    "jti": "12345678-1234-4234-8234-123456789abe"
+                }),
+                &jsonwebtoken::EncodingKey::from_secret(KEY),
+            )
+            .unwrap()
+        };
+        let valid_token = token("exports.sensitive", SESSION_ID);
+        let wrong_group_token = token("security.password", SESSION_ID);
+        let wrong_session_token = token("exports.sensitive", ACTOR_ID);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream_calls = calls.clone();
+        let upstream_token = valid_token.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], PATH);
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer sales" {
+                        vec!["viewReports"]
+                    } else {
+                        vec!["viewDashboard"]
+                    };
+                    Json(json!({"user":{"id":ACTOR_ID,"email":"staff@example.test","role":"admin","permissions":permissions},"sessionId":SESSION_ID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/reports/sales/export",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let calls = upstream_calls.clone();
+                    let token = upstream_token.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(uri.query(), Some(QUERY));
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR_ID);
+                        assert_eq!(headers["x-webtopup-session-id"], SESSION_ID);
+                        assert_eq!(headers["x-webtopup-step-up-group"], "exports.sensitive");
+                        assert_eq!(headers["x-webtopup-step-up-token"], token);
+                        (
+                            StatusCode::OK,
+                            [
+                                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                                (header::CONTENT_DISPOSITION, "attachment; filename=\"sales-report-fixture.csv\""),
+                            ],
+                            "Internal ID,Tanggal\nfixture,2027-01-01T00:00:00Z\n",
+                        )
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "sales-report-export-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{PATH}?{QUERY}");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let denied = client
+            .get(&url)
+            .bearer_auth("dashboard")
+            .header("x-step-up-token", &valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        for grant in [
+            None,
+            Some(wrong_group_token.as_str()),
+            Some(wrong_session_token.as_str()),
+        ] {
+            let mut request = client.get(&url).bearer_auth("sales");
+            if let Some(grant) = grant {
+                request = request.header("x-step-up-token", grant);
+            }
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(&url)
+            .bearer_auth("sales")
+            .header("x-step-up-token", &valid_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"sales-report-fixture.csv\""
+        );
+        assert_eq!(
+            response.text().await.unwrap(),
+            "Internal ID,Tanggal\nfixture,2027-01-01T00:00:00Z\n"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
+    }
 
     #[tokio::test]
     async fn admin_transactions_export_requires_view_transactions_and_bound_step_up() {

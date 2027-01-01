@@ -258,7 +258,7 @@ export function createStepUpOrchestrator(deps: StepUpOrchestratorDeps) {
     try {
       return await attempt();
     } catch (error) {
-      const required = parseStepUpRequired(error);
+      const required = await parseStepUpRequired(error);
       if (required === null) {
         throw error;
       }
@@ -347,7 +347,7 @@ export function createStepUpOrchestrator(deps: StepUpOrchestratorDeps) {
     } catch (err) {
       // Retry itself failed. If another step-up is required (expired grant), re-open
       // only for the same binding; otherwise surface the error without loops.
-      const required = parseStepUpRequired(err);
+      const required = await parseStepUpRequired(err);
       if (required === action.actionGroup) {
         const stillSid = deps.getSid();
         if (stillSid && stillSid === action.sid) {

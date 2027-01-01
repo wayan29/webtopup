@@ -111,10 +111,23 @@ export type StepUpErrorBody = {
   actionGroup?: string;
 };
 
-export function parseStepUpRequired(error: unknown): StepUpActionGroup | null {
-  const response = (error as { response?: { status?: number; data?: StepUpErrorBody } })?.response;
+export async function parseStepUpRequired(error: unknown): Promise<StepUpActionGroup | null> {
+  const response = (error as { response?: { status?: number; data?: unknown } })?.response;
   if (!response || response.status !== 403) return null;
-  const data = response.data;
+
+  let data: StepUpErrorBody | undefined;
+  if (typeof Blob !== 'undefined' && response.data instanceof Blob) {
+    try {
+      const parsed: unknown = JSON.parse(await response.data.text());
+      if (!parsed || typeof parsed !== 'object') return null;
+      data = parsed as StepUpErrorBody;
+    } catch {
+      return null;
+    }
+  } else if (response.data && typeof response.data === 'object') {
+    data = response.data as StepUpErrorBody;
+  }
+
   const code = data?.error?.code ?? data?.code;
   if (code !== 'AUTH_STEP_UP_REQUIRED') return null;
   const group = data?.error?.actionGroup ?? data?.actionGroup;
