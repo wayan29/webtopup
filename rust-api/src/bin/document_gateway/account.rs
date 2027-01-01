@@ -5667,6 +5667,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_callback_scheduler_config_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/orders/process-callback-retries/scheduler/config",
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
             "/webhook/digiflazz/logs",
