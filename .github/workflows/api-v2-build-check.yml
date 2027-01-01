@@ -93,6 +93,7 @@ jobs:
           cargo test --locked --bin document_gateway deposit_queue_snapshot_requires_view_deposits_and_forwards_context
           cargo test --locked --bin document_gateway sales_report_export_requires_view_reports_and_bound_step_up
           cargo test --locked --bin document_gateway sql_report_summary_requires_view_reports_and_forwards_date
+          cargo test --locked --bin document_gateway digiflazz_seller_mappings_requires_manage_vendors_and_forwards_query
           cargo test --locked --bin document_gateway digiflazz_seller_logs_require_manage_vendors_and_stream_history
           cargo test --locked --bin document_gateway irs_seller_list_requires_view_transactions_and_forwards_identity
           cargo test --locked --bin document_gateway irs_seller_logs_require_manage_vendors_and_stream_history

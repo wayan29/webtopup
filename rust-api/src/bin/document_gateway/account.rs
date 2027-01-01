@@ -5623,6 +5623,18 @@ mod tests {
         )
         .await;
     }
+
+    #[tokio::test]
+    async fn digiflazz_seller_mappings_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/mappings",
+            Some("page=2&limit=25&search=synthetic"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
