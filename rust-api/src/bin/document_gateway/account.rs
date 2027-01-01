@@ -54,6 +54,7 @@ const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/p
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_CALLBACK_SCHEDULER_CONFIG: &str =
     "/digiflazz-seller/orders/process-callback-retries/scheduler/config";
+const DIGIFLAZZ_SELLER_ROOT: &str = "/digiflazz-seller/orders";
 const DIGIFLAZZ_SELLER_SETTINGS: &str = "/digiflazz-seller/settings";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const DIGIFLAZZ_SELLER_ADMIN_EXPORT: &str = "/digiflazz-seller/orders/admin/export";
@@ -165,6 +166,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_CALLBACK_SCHEDULER_CONFIG
+        | DIGIFLAZZ_SELLER_ROOT
         | DIGIFLAZZ_SELLER_SETTINGS
         | DIGIFLAZZ_SELLER_ADMIN_EXPORT
         | DIGIFLAZZ_SELLER_LOGS
@@ -286,6 +288,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_CALLBACK_SCHEDULER_CONFIG, M::GET),
+        route(DIGIFLAZZ_SELLER_ROOT, M::GET),
         route(DIGIFLAZZ_SELLER_SETTINGS, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SELLER_ADMIN_EXPORT, M::GET),
@@ -5677,6 +5680,17 @@ mod tests {
     async fn digiflazz_seller_settings_requires_manage_vendors_and_forwards_query() {
         check_staff_read(
             "/digiflazz-seller/settings",
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn digiflazz_seller_root_read_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/orders",
             Some("source=admin"),
             "manageVendors",
             "viewVendors",
