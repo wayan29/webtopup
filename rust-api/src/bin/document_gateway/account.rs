@@ -37,6 +37,7 @@ const STUCK_TRANSACTIONS: &str = "/transactions/stuck";
 const PAYMENT_METHODS_ACTIVE: &str = "/payment-methods/active";
 const OPEN_API_KEY: &str = "/api/key";
 const PROMO_REPORT: &str = "/reports/promo";
+const SQL_REPORT_SUMMARY: &str = "/reports/sql/summary";
 const SALES_REPORT_EXPORT: &str = "/reports/sales/export";
 const AUDIT_LOGS: &str = "/audit-logs";
 const AUDIT_LOGS_EXPORT: &str = "/audit-logs/export";
@@ -142,7 +143,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         NOTIFICATION_SUMMARY => Some("viewDashboard"),
         PAYMENT_METHODS_ACTIVE | OPEN_API_KEY => Some("__authenticated"),
         USER_DETAIL | USER_BALANCE_ADJUSTMENTS | USERS_LIST | USERS_ADMIN_LIST => Some("viewUsers"),
-        PROMO_REPORT | SALES_REPORT_EXPORT => Some("viewReports"),
+        PROMO_REPORT | SQL_REPORT_SUMMARY | SALES_REPORT_EXPORT => Some("viewReports"),
         AUDIT_LOGS | TEAM_DETAIL | TEAM_ADMIN_LIST => Some("viewTeam"),
         AUDIT_LOGS_EXPORT
         | TEAM_ADMIN_AUDIT_LOGS
@@ -258,6 +259,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(STUCK_TRANSACTIONS, M::GET),
         route(PAYMENT_METHODS_ACTIVE, M::GET),
         route(PROMO_REPORT, M::GET),
+        route(SQL_REPORT_SUMMARY, M::GET),
         SALES_REPORT_EXPORT_ROUTE,
         route(AUDIT_LOGS, M::GET),
         AUDIT_LOGS_EXPORT_ROUTE,
@@ -3537,6 +3539,17 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
     }
+    #[tokio::test]
+    async fn sql_report_summary_requires_view_reports_and_forwards_date() {
+        check_staff_read(
+            "/reports/sql/summary",
+            Some("date=2027-01-03"),
+            "viewReports",
+            "viewDashboard",
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn promo_report_requires_view_reports_and_rejects_non_get() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
