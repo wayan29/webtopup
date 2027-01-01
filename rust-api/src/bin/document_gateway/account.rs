@@ -23,6 +23,7 @@ const PRODUCT_LIST: &str = "/products/admin/all";
 const CATALOG_AUDIT: &str = "/products/admin/catalog-audit";
 const PAYMENT_CATEGORY_LIST: &str = "/payment-categories/admin/all";
 const FLASH_SALE_LIST: &str = "/flash-sales/admin/all";
+const FLASH_SALE_DETAIL: &str = "/flash-sales/admin/{id}";
 const CATALOG_CATEGORY_LIST: &str = "/categories/admin/all";
 const OPERATOR_LIST: &str = "/operators/admin/all";
 const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
@@ -126,7 +127,9 @@ fn list_permission(path: &str) -> Option<&'static str> {
         }
         PRODUCT_LIST => Some("viewProducts"),
         PAYMENT_CATEGORY_LIST => Some("viewPayment"),
-        FLASH_SALE_LIST | CATALOG_AUDIT | POINTS_TRANSACTIONS => Some("manageProducts"),
+        FLASH_SALE_LIST | FLASH_SALE_DETAIL | CATALOG_AUDIT | POINTS_TRANSACTIONS => {
+            Some("manageProducts")
+        }
         CATALOG_CATEGORY_LIST => Some("viewProducts"),
         OPERATOR_LIST => Some("viewProducts"),
         PRODUCT_TYPE_LIST => Some("viewProducts"),
@@ -237,6 +240,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(CATALOG_AUDIT, M::GET),
         route(PAYMENT_CATEGORY_LIST, M::GET),
         route(FLASH_SALE_LIST, M::GET),
+        route(FLASH_SALE_DETAIL, M::GET),
         route(CATALOG_CATEGORY_LIST, M::GET),
         route(OPERATOR_LIST, M::GET),
         route(PRODUCT_TYPE_LIST, M::GET),
@@ -5437,6 +5441,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flash_sale_detail_requires_manage_products_and_forwards_id() {
+        check_staff_read(
+            "/flash-sales/admin/12345678-1234-4234-8234-123456789abc",
+            Some("includeProducts=true"),
+            "manageProducts",
+            "viewProducts",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn catalog_audit_requires_manage_products_and_forwards_limit() {
         check_staff_read(
             "/products/admin/catalog-audit",
@@ -5544,7 +5559,11 @@ mod tests {
                 "/v2/internal/auth/admit",
                 post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(body["method"], "GET");
-                    let expected_path = if path == DETAIL_PATH { VENDOR_DETAIL } else { path };
+                    let expected_path = match path {
+                        DETAIL_PATH => VENDOR_DETAIL,
+                        "/flash-sales/admin/12345678-1234-4234-8234-123456789abc" => FLASH_SALE_DETAIL,
+                        _ => path,
+                    };
                     assert_eq!(body["path"], expected_path);
                     let permissions = if headers[header::AUTHORIZATION] == "Bearer admitted" {
                         vec![required]
