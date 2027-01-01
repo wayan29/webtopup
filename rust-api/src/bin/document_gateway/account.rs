@@ -5685,6 +5685,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digiflazz_seller_root_read_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/orders",
+            Some("source=admin"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn digiflazz_callback_scheduler_config_requires_manage_vendors_and_forwards_query() {
         check_staff_read(
             "/digiflazz-seller/orders/process-callback-retries/scheduler/config",
