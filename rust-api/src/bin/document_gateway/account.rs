@@ -55,6 +55,7 @@ const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const DIGIFLAZZ_SELLER_ADMIN_EXPORT: &str = "/digiflazz-seller/orders/admin/export";
 const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
+const DIGIFLAZZ_SELLER_MAPPINGS: &str = "/digiflazz-seller/mappings";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
@@ -160,6 +161,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         DIGIFLAZZ_CENTER_SUMMARY
         | DIGIFLAZZ_SELLER_ADMIN_EXPORT
         | DIGIFLAZZ_SELLER_LOGS
+        | DIGIFLAZZ_SELLER_MAPPINGS
         | IRS_SELLER_LOGS
         | DIGIFLAZZ_SYNC_SETTINGS
         | DIGIFLAZZ_BALANCE
@@ -277,6 +279,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SELLER_ADMIN_EXPORT, M::GET),
         route(DIGIFLAZZ_SELLER_LOGS, M::GET),
+        route(DIGIFLAZZ_SELLER_MAPPINGS, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
@@ -5623,6 +5626,18 @@ mod tests {
         )
         .await;
     }
+
+    #[tokio::test]
+    async fn digiflazz_seller_mappings_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/mappings",
+            Some("page=2&limit=25&search=synthetic"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn digiflazz_webhook_logs_require_manage_vendors_and_stream_history() {
         check_staff_read(
