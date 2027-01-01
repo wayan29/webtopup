@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiV2 } from '../../api';
+import { useStepUpOrchestration } from '../../auth/useStepUpOrchestration';
+import { stepUpActionErrorMessage } from '../../auth/withStepUp';
 import {
     TrendingUp,
     DollarSign,
@@ -139,6 +141,7 @@ export default function SalesReport() {
     const [appliedRange, setAppliedRange] = useState<ReportRange>(emptyRange);
     const [lastRefreshFailed, setLastRefreshFailed] = useState(false);
     const latestRequestId = useRef(0);
+    const stepUp = useStepUpOrchestration();
 
     const hasInvalidRange = Boolean(startDate && endDate && startDate > endDate);
     const hasUnappliedChanges = startDate !== appliedRange.startDate || endDate !== appliedRange.endDate;
@@ -203,8 +206,9 @@ export default function SalesReport() {
 
             const suffix = params.toString();
             const exportPath = `/reports/sales/export${suffix ? `?${suffix}` : ''}`;
-            const res = await apiV2
-                .get(exportPath, { responseType: 'blob' });
+            const res = await stepUp.run('exports.sensitive', (config) =>
+                apiV2.get(exportPath, { ...config, responseType: 'blob' } as never),
+            );
 
             const url = window.URL.createObjectURL(new Blob([res.data]));
             const link = document.createElement('a');
@@ -214,9 +218,13 @@ export default function SalesReport() {
             link.click();
             link.remove();
             window.setTimeout(() => window.URL.revokeObjectURL(url), 0);
-        } catch (error: any) {
-            console.error('Failed to export report:', error);
-            setExportError(error.response?.data?.message || 'Gagal export laporan. Coba lagi beberapa saat.');
+        } catch (error: unknown) {
+            const stepUpMessage = stepUpActionErrorMessage(error, '');
+            if (stepUpMessage === null) {
+                setExportError('');
+            } else {
+                setExportError(stepUpMessage || 'Gagal export laporan. Coba lagi beberapa saat.');
+            }
         } finally {
             setIsExporting(false);
         }
