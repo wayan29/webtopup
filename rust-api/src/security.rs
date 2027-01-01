@@ -342,6 +342,10 @@ mod sql_permission_tests {
             &user("cs", &["manageVendors"]),
             "manageVendors"
         ));
+        assert!(!sql_user_has_permission(
+            &user("cs", &["manageVendors"]),
+            "manageSettings"
+        ));
         assert!(sql_user_has_permission(
             &user("owner", &[]),
             "manageVendors"
