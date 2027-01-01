@@ -18,6 +18,7 @@ const NOTIFICATION_LIST: &str = "/notifications/admin";
 const DEPOSIT_ADMIN_ALL: &str = "/deposits/admin/all";
 const DEPOSIT_ADMIN_EXPORT: &str = "/deposits/admin/export";
 const DEPOSIT_LIST: &str = "/deposits/admin/list";
+const DEPOSIT_QUEUE_SNAPSHOT: &str = "/deposits/queue-snapshot";
 const PRODUCT_LIST: &str = "/products/admin/all";
 const CATALOG_AUDIT: &str = "/products/admin/catalog-audit";
 const PAYMENT_CATEGORY_LIST: &str = "/payment-categories/admin/all";
@@ -102,6 +103,10 @@ fn permission_granted(user_permissions: &[String], required: &str) -> bool {
             && user_permissions
                 .iter()
                 .any(|permission| permission == "manageVendors"))
+        || (required == "viewDeposits"
+            && user_permissions
+                .iter()
+                .any(|permission| permission == "approveDeposits"))
 }
 
 fn list_permission(path: &str) -> Option<&'static str> {
@@ -115,7 +120,9 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | TRANSACTION_ADMIN_EXPORT => Some("viewTransactions"),
         MANUAL_LIST => Some("processManualTransaction"),
         NOTIFICATION_LIST => Some("viewDashboard"),
-        DEPOSIT_LIST | DEPOSIT_ADMIN_ALL | DEPOSIT_ADMIN_EXPORT => Some("viewDeposits"),
+        DEPOSIT_LIST | DEPOSIT_ADMIN_ALL | DEPOSIT_ADMIN_EXPORT | DEPOSIT_QUEUE_SNAPSHOT => {
+            Some("viewDeposits")
+        }
         PRODUCT_LIST => Some("viewProducts"),
         PAYMENT_CATEGORY_LIST => Some("viewPayment"),
         FLASH_SALE_LIST | CATALOG_AUDIT | POINTS_TRANSACTIONS => Some("manageProducts"),
@@ -218,6 +225,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(NOTIFICATION_LIST, M::GET),
         route(DEPOSIT_LIST, M::GET),
         route(DEPOSIT_ADMIN_ALL, M::GET),
+        route(DEPOSIT_QUEUE_SNAPSHOT, M::GET),
         DEPOSIT_ADMIN_EXPORT_ROUTE,
         route(PRODUCT_LIST, M::GET),
         route(CATALOG_AUDIT, M::GET),
@@ -1519,6 +1527,110 @@ mod tests {
         assert_eq!(truncated_response.status(), StatusCode::OK);
         assert_eq!(truncated_response.headers()["x-export-limit"], "5000");
         assert_eq!(truncated_response.headers()["x-export-truncated"], "true");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        edge_task.abort();
+        source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn deposit_queue_snapshot_requires_view_deposits_and_forwards_context() {
+        const PATH: &str = "/deposits/queue-snapshot";
+        const QUERY: &str = "scope=mine&status=pending";
+        const ACTOR_ID: &str = ACTOR;
+        const SESSION_ID: &str = SID;
+        assert_eq!(list_permission(PATH), Some("viewDeposits"));
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream_calls = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], PATH);
+                    let permissions = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                        "Bearer deposits" => vec!["viewDeposits"],
+                        "Bearer approve" => vec!["approveDeposits"],
+                        _ => vec!["viewProducts"],
+                    };
+                    Json(json!({"user":{"id":ACTOR_ID,"email":"staff@example.test","role":"admin","permissions":permissions},"sessionId":SESSION_ID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/deposits/queue-snapshot",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let calls = upstream_calls.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(uri.query(), Some(QUERY));
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR_ID);
+                        assert_eq!(headers["x-webtopup-session-id"], SESSION_ID);
+                        Json(json!({"ok":true,"user":{"id":ACTOR_ID},"summary":{"pending":3}}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "deposit-queue-snapshot-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{PATH}?{QUERY}");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let denied = client
+            .get(&url)
+            .bearer_auth("products")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client
+            .get(&url)
+            .bearer_auth("deposits")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["user"]["id"], ACTOR_ID);
+        assert_eq!(body["summary"]["pending"], 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let approve_only = client
+            .get(&url)
+            .bearer_auth("approve")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(approve_only.status(), StatusCode::OK);
+        let body = approve_only.json::<Value>().await.unwrap();
+        assert_eq!(body["ok"], true);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         edge_task.abort();
         source_task.abort();
