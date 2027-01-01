@@ -52,6 +52,7 @@ const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/cate
 const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/operators";
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
+const DIGIFLAZZ_SELLER_SETTINGS: &str = "/digiflazz-seller/settings";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
 const DIGIFLAZZ_SELLER_ADMIN_EXPORT: &str = "/digiflazz-seller/orders/admin/export";
 const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
@@ -160,6 +161,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
+        | DIGIFLAZZ_SELLER_SETTINGS
         | DIGIFLAZZ_SELLER_ADMIN_EXPORT
         | DIGIFLAZZ_SELLER_LOGS
         | DIGIFLAZZ_SELLER_MAPPINGS
@@ -278,6 +280,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_OPERATORS, M::GET),
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
+        route(DIGIFLAZZ_SELLER_SETTINGS, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
         route(DIGIFLAZZ_SELLER_ADMIN_EXPORT, M::GET),
         route(DIGIFLAZZ_SELLER_LOGS, M::GET),
@@ -5646,6 +5649,17 @@ mod tests {
         check_staff_read(
             "/digiflazz-seller/mappings",
             Some("page=2&limit=25&search=synthetic"),
+            "manageVendors",
+            "viewVendors",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn digiflazz_seller_settings_requires_manage_vendors_and_forwards_query() {
+        check_staff_read(
+            "/digiflazz-seller/settings",
+            Some("source=admin"),
             "manageVendors",
             "viewVendors",
         )
