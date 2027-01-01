@@ -52,6 +52,7 @@ const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/opera
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
+const DIGIFLAZZ_SELLER_ORDERS: &str = "/digiflazz-seller/orders";
 const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
@@ -156,6 +157,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
+        | DIGIFLAZZ_SELLER_ORDERS
         | DIGIFLAZZ_SELLER_LOGS
         | IRS_SELLER_LOGS
         | DIGIFLAZZ_SYNC_SETTINGS
@@ -271,6 +273,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
+        route(DIGIFLAZZ_SELLER_ORDERS, M::GET),
         route(DIGIFLAZZ_SELLER_LOGS, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
@@ -5405,6 +5408,17 @@ mod tests {
 
     async fn check_vendor_read(path: &'static str, query: Option<&'static str>) {
         check_staff_read(path, query, "manageVendors", "viewVendors").await;
+    }
+
+    #[tokio::test]
+    async fn digiflazz_seller_orders_requires_manage_vendors_and_forwards_filters() {
+        check_staff_read(
+            DIGIFLAZZ_SELLER_ORDERS,
+            Some("status=success&limit=20"),
+            "manageVendors",
+            "viewProducts",
+        )
+        .await;
     }
 
     #[tokio::test]
