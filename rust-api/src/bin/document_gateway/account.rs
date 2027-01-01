@@ -52,6 +52,7 @@ const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/opera
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
 const DIGIFLAZZ_CENTER_SUMMARY: &str = "/digiflazz-seller/center-summary";
 const DIGIFLAZZ_SELLER_LIST: &str = "/digiflazz-seller/orders/admin";
+const DIGIFLAZZ_SELLER_ADMIN_EXPORT: &str = "/digiflazz-seller/orders/admin/export";
 const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
@@ -156,6 +157,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | SLIDER_ADMIN_ALL
         | SLIDER_ADMIN_ARCHIVED => Some("manageSettings"),
         DIGIFLAZZ_CENTER_SUMMARY
+        | DIGIFLAZZ_SELLER_ADMIN_EXPORT
         | DIGIFLAZZ_SELLER_LOGS
         | IRS_SELLER_LOGS
         | DIGIFLAZZ_SYNC_SETTINGS
@@ -271,6 +273,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
         route(DIGIFLAZZ_CENTER_SUMMARY, M::GET),
         route(DIGIFLAZZ_SELLER_LIST, M::GET),
+        route(DIGIFLAZZ_SELLER_ADMIN_EXPORT, M::GET),
         route(DIGIFLAZZ_SELLER_LOGS, M::GET),
         route(IRS_SELLER_LIST, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
@@ -1070,6 +1073,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                     if matches!(
                         route.path,
                         VENDOR_HEALTH_EXPORT
+                            | DIGIFLAZZ_SELLER_ADMIN_EXPORT
                             | DEPOSIT_ADMIN_EXPORT
                             | TRANSACTION_ADMIN_EXPORT
                             | AUDIT_LOGS_EXPORT
@@ -5416,6 +5420,103 @@ mod tests {
             "manageVendors",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn digiflazz_seller_orders_export_requires_manage_vendors_and_streams_csv() {
+        const PATH: &str = "/digiflazz-seller/orders/admin/export";
+        const QUERY: &str = "status=success&search=synthetic";
+        assert_eq!(list_permission(PATH), Some("manageVendors"));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "GET");
+                    assert_eq!(body["path"], PATH);
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer vendor" {
+                        "manageVendors"
+                    } else {
+                        "viewTransactions"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"admin","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/digiflazz-seller/orders/admin/export",
+                get(move |headers: HeaderMap, uri: axum::http::Uri| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(uri.query(), Some(QUERY));
+                        let mut response_headers = HeaderMap::new();
+                        response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+                        response_headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"seller-orders-fixture.csv\""));
+                        (StatusCode::OK, response_headers, "reference,status\nfixture-order,success\n")
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "seller-export-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}{PATH}?{QUERY}");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let denied = client
+            .get(&url)
+            .bearer_auth("transactions")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let response = client.get(&url).bearer_auth("vendor").send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"seller-orders-fixture.csv\""
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(
+            response.text().await.unwrap(),
+            "reference,status\nfixture-order,success\n"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        edge_task.abort();
+        source_task.abort();
     }
 
     #[tokio::test]
