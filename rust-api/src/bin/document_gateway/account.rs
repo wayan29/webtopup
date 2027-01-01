@@ -60,6 +60,7 @@ const DIGIFLAZZ_SELLER_ADMIN_EXPORT: &str = "/digiflazz-seller/orders/admin/expo
 const DIGIFLAZZ_SELLER_LOGS: &str = "/digiflazz-seller/logs";
 const DIGIFLAZZ_SELLER_MAPPINGS: &str = "/digiflazz-seller/mappings";
 const IRS_SELLER_LIST: &str = "/irs-seller/orders/admin";
+const IRS_SELLER_SETTINGS: &str = "/irs-seller/settings";
 const IRS_SELLER_LOGS: &str = "/irs-seller/logs";
 const IRS_SELLER_MAPPINGS: &str = "/irs-seller/mappings";
 const SETTING_DETAIL: &str = "/settings/admin/{key}";
@@ -168,6 +169,7 @@ fn list_permission(path: &str) -> Option<&'static str> {
         | DIGIFLAZZ_SELLER_ADMIN_EXPORT
         | DIGIFLAZZ_SELLER_LOGS
         | DIGIFLAZZ_SELLER_MAPPINGS
+        | IRS_SELLER_SETTINGS
         | IRS_SELLER_LOGS
         | IRS_SELLER_MAPPINGS
         | DIGIFLAZZ_SYNC_SETTINGS
@@ -290,6 +292,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(DIGIFLAZZ_SELLER_LOGS, M::GET),
         route(DIGIFLAZZ_SELLER_MAPPINGS, M::GET),
         route(IRS_SELLER_LIST, M::GET),
+        route(IRS_SELLER_SETTINGS, M::GET),
         route(IRS_SELLER_LOGS, M::GET),
         route(IRS_SELLER_MAPPINGS, M::GET),
         route(DIGIFLAZZ_SETTINGS, M::GET),
