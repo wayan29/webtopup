@@ -106,6 +106,7 @@ const POINTS_HISTORY: &str = "/points/history";
 const POINTS_TRANSACTIONS: &str = "/points/transactions";
 const SLIDER_ADMIN_ALL: &str = "/sliders/admin/all";
 const SLIDER_ADMIN_ARCHIVED: &str = "/sliders/admin/archived";
+const SLIDER_ADMIN_SORT_ORDER: &str = "/sliders/admin/sort-order";
 
 fn is_team_member_role(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "cs")
@@ -341,6 +342,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(VENDOR_STATS, M::GET),
         route(SLIDER_ADMIN_ALL, M::GET),
         route(SLIDER_ADMIN_ARCHIVED, M::GET),
+        route(SLIDER_ADMIN_SORT_ORDER, M::PUT),
         route(SYSTEM_STATUS, M::GET),
         route("/auth/activity-status", M::GET),
         route("/auth/activity", M::POST),
@@ -986,6 +988,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         "/vouchers/giveaways" => Some("manageVouchers"),
         "/vouchers/giveaways/{id}" => Some("manageVouchers"),
         "/vouchers" => Some("manageVouchers"),
+        SLIDER_ADMIN_SORT_ORDER => Some("manageSettings"),
         "/vendors/admin/all" => Some("manageVendors"),
         _ => None,
     };
@@ -1049,6 +1052,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | PRODUCT_TYPE_ADMIN_CREATE
                 | PRODUCT_TYPE_ADMIN_SORT_ORDER
                 | PRODUCT_TYPE_DETAIL
+                | SLIDER_ADMIN_SORT_ORDER
                 | VALIDATION_TAXONOMY_OPERATORS
                 | VENDOR_STATS
         )
@@ -1225,6 +1229,7 @@ async fn audit(
         Some("categories") => "Product Categories",
         Some("operators") => "Product Operators",
         Some("product-types") => "Product Types",
+        Some("sliders") => "Sliders",
         Some("notifications") => "notifications",
         _ => unreachable!("fixed account route"),
     };
@@ -2387,6 +2392,127 @@ mod tests {
     #[tokio::test]
     async fn slider_admin_archived_requires_manage_settings_and_signs_capability() {
         check_slider_read("/sliders/admin/archived", "/v2/sliders/admin/archived").await;
+    }
+
+    #[tokio::test]
+    async fn slider_sort_order_forwards_disabled_contract_and_audits_failure() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let audit_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let audit_seen = audit_calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "PUT");
+                    assert_eq!(body["path"], "/sliders/admin/sort-order");
+                    let permissions = if headers[header::AUTHORIZATION] == "Bearer settings" {
+                        vec!["manageSettings"]
+                    } else {
+                        vec!["viewProducts"]
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":permissions},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/sliders/admin/sort-order",
+                put(move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(body["orders"][0]["id"], "slider-a");
+                        (
+                            StatusCode::METHOD_NOT_ALLOWED,
+                            Json(json!({"message":"Legacy slider sorting is disabled","error":{"code":"SLIDER_LEGACY_REORDER_DISABLED","message":"Legacy slider sorting is disabled"}})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v2/internal/audit",
+                post(move |Json(body): Json<Value>| {
+                    let audit_seen = audit_seen.clone();
+                    async move {
+                        audit_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(body["resource"], "Sliders");
+                        assert_eq!(body["action"], "update");
+                        assert_eq!(body["path"], "/api/v2/sliders/admin/sort-order");
+                        assert_eq!(body["statusCode"], 405);
+                        assert_eq!(body["outcome"], "failed");
+                        Json(json!({"id":1,"outcome":"failed"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "slider-sort-order-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/sliders/admin/sort-order");
+        let payload = json!({"orders":[{"id":"slider-a","sortOrder":0}]});
+
+        let anonymous = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let denied = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("viewer")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let allowed = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("settings")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap()["error"]["code"],
+            "SLIDER_LEGACY_REORDER_DISABLED"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+        edge_task.abort();
     }
 
     async fn check_slider_read(path: &'static str, upstream_path: &'static str) {
