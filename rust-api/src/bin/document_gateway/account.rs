@@ -32,6 +32,7 @@ const CATEGORY_ADMIN_CREATE: &str = "/categories/admin/create";
 const CATEGORY_ADMIN_UPDATE: &str = "/categories/admin/{id}";
 const OPERATOR_LIST: &str = "/operators/admin/all";
 const OPERATOR_ADMIN_CREATE: &str = "/operators/admin/create";
+const OPERATOR_ADMIN_SORT_ORDER: &str = "/operators/admin/sort-order";
 const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
 const PRODUCT_TYPE_ADMIN_CREATE: &str = "/product-types/admin/create";
 const PAYMENT_METHOD_LIST: &str = "/payment-methods/admin/all";
@@ -272,6 +273,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(CATEGORY_ADMIN_UPDATE, M::PUT),
         route(OPERATOR_LIST, M::GET),
         route(OPERATOR_ADMIN_CREATE, M::POST),
+        route(OPERATOR_ADMIN_SORT_ORDER, M::PUT),
         route(PRODUCT_TYPE_LIST, M::GET),
         route(PRODUCT_TYPE_ADMIN_CREATE, M::POST),
         route(PAYMENT_METHOD_LIST, M::GET),
@@ -962,6 +964,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         | CATEGORY_ADMIN_CREATE
         | CATEGORY_ADMIN_UPDATE
         | OPERATOR_ADMIN_CREATE
+        | OPERATOR_ADMIN_SORT_ORDER
         | PRODUCT_TYPE_ADMIN_CREATE => Some("manageProducts"),
         "/dashboard/ops-snapshot"
         | NOTIFICATION_DISMISS
@@ -1031,6 +1034,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | CATEGORY_ADMIN_CREATE
                 | CATEGORY_ADMIN_UPDATE
                 | OPERATOR_ADMIN_CREATE
+                | OPERATOR_ADMIN_SORT_ORDER
                 | PRODUCT_TYPE_ADMIN_CREATE
                 | VALIDATION_TAXONOMY_OPERATORS
                 | VENDOR_STATS
@@ -7042,6 +7046,128 @@ mod tests {
         assert_eq!(call("products", Method::GET).await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn operator_sort_order_requires_manage_products_and_audits_operator() {
+        const CATEGORY_ID: &str = "12345678-1234-4234-8234-123456789abc";
+        const FIRST_OPERATOR_ID: &str = "22345678-1234-4234-8234-123456789abc";
+        const SECOND_OPERATOR_ID: &str = "32345678-1234-4234-8234-123456789abc";
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let audit_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let audit_seen = audit_calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "PUT");
+                    assert_eq!(body["path"], "/operators/admin/sort-order");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer products" {
+                        "manageProducts"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/operators/admin/sort-order",
+                put(move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(body["categoryId"], CATEGORY_ID);
+                        assert_eq!(body["orders"][0]["id"], FIRST_OPERATOR_ID);
+                        assert_eq!(body["orders"][1]["id"], SECOND_OPERATOR_ID);
+                        Json(json!({"message":"Sort order updated successfully"}))
+                    }
+                }),
+            )
+            .route(
+                "/v2/internal/audit",
+                post(move |Json(body): Json<Value>| {
+                    let audit_seen = audit_seen.clone();
+                    async move {
+                        audit_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(body["resource"], "Product Operators");
+                        assert_eq!(body["action"], "update");
+                        assert_eq!(body["path"], "/api/v2/operators/admin/sort-order");
+                        assert_eq!(body["outcome"], "success");
+                        Json(json!({"id":1,"outcome":"success"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "operator-sort-order-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/operators/admin/sort-order");
+        let payload = json!({"categoryId":CATEGORY_ID,"orders":[{"id":FIRST_OPERATOR_ID,"sortOrder":0},{"id":SECOND_OPERATOR_ID,"sortOrder":1}]});
+
+        let anonymous = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let denied = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("viewer")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let allowed = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("products")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap()["message"],
+            "Sort order updated successfully"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+        edge_task.abort();
     }
 
     #[tokio::test]
