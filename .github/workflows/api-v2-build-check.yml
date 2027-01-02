@@ -133,6 +133,7 @@ jobs:
           cargo test --locked --bin document_gateway product_type_sort_order_requires_manage_products_and_audits_product_type
           cargo test --locked --bin document_gateway product_type_admin_update_requires_manage_products_and_audits_product_type
           cargo test --locked --bin document_gateway operator_sort_order_requires_manage_products_and_audits_operator
+          cargo test --locked --bin document_gateway operator_admin_update_requires_manage_products_and_audits_operator
           cargo test --locked --bin document_gateway category_admin_update_requires_manage_products_and_audits_category
           cargo test --locked --bin document_gateway team_admin_list_requires_team_access_and_forwards_search
           cargo test --locked --bin document_gateway all_team_login_logs_requires_manage_team_and_forwards_pagination
