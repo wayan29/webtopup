@@ -29,6 +29,7 @@ const FLASH_SALE_LIST: &str = "/flash-sales/admin/all";
 const FLASH_SALE_DETAIL: &str = "/flash-sales/admin/{id}";
 const CATALOG_CATEGORY_LIST: &str = "/categories/admin/all";
 const CATEGORY_ADMIN_CREATE: &str = "/categories/admin/create";
+const CATEGORY_ADMIN_UPDATE: &str = "/categories/admin/{id}";
 const OPERATOR_LIST: &str = "/operators/admin/all";
 const OPERATOR_ADMIN_CREATE: &str = "/operators/admin/create";
 const PRODUCT_TYPE_LIST: &str = "/product-types/admin/all";
@@ -268,6 +269,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(FLASH_SALE_DETAIL, M::GET),
         route(CATALOG_CATEGORY_LIST, M::GET),
         route(CATEGORY_ADMIN_CREATE, M::POST),
+        route(CATEGORY_ADMIN_UPDATE, M::PUT),
         route(OPERATOR_LIST, M::GET),
         route(OPERATOR_ADMIN_CREATE, M::POST),
         route(PRODUCT_TYPE_LIST, M::GET),
@@ -958,6 +960,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
         "/products"
         | "/products/{id}"
         | CATEGORY_ADMIN_CREATE
+        | CATEGORY_ADMIN_UPDATE
         | OPERATOR_ADMIN_CREATE
         | PRODUCT_TYPE_ADMIN_CREATE => Some("manageProducts"),
         "/dashboard/ops-snapshot"
@@ -1026,6 +1029,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/vendors/admin/all"
                 | DIGIFLAZZ_SYNC_SETTINGS
                 | CATEGORY_ADMIN_CREATE
+                | CATEGORY_ADMIN_UPDATE
                 | OPERATOR_ADMIN_CREATE
                 | PRODUCT_TYPE_ADMIN_CREATE
                 | VALIDATION_TAXONOMY_OPERATORS
@@ -5349,6 +5353,120 @@ mod tests {
         assert_eq!(call("viewer", Method::GET).await.status(), StatusCode::OK);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
+    }
+
+    #[tokio::test]
+    async fn category_admin_update_requires_manage_products_and_audits_category() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let audit_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let audit_seen = audit_calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "PUT");
+                    assert_eq!(body["path"], "/categories/admin/{id}");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer products" {
+                        "manageProducts"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/categories/admin/{id}",
+                put(move |headers: HeaderMap, uri: axum::http::Uri, Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(uri.path(), "/v2/categories/admin/category-42");
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(body["name"], "Synthetic updated category");
+                        (StatusCode::OK, Json(json!({"category":{"id":"category-42","name":"Synthetic updated category"}})))
+                    }
+                }),
+            )
+            .route(
+                "/v2/internal/audit",
+                post(move |Json(body): Json<Value>| {
+                    let audit_seen = audit_seen.clone();
+                    async move {
+                        audit_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(body["resource"], "Product Categories");
+                        assert_eq!(body["action"], "update");
+                        assert_eq!(body["path"], "/api/v2/categories/admin/category-42");
+                        assert_eq!(body["outcome"], "success");
+                        Json(json!({"id":1,"outcome":"success"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new("redis://127.0.0.1:1", "category-update-test".into(), 50)
+                .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/categories/admin/category-42");
+        let payload = json!({"name":"Synthetic updated category"});
+
+        let anonymous = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let denied = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("viewer")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let allowed = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("products")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed.json::<Value>().await.unwrap()["category"]["id"],
+            "category-42"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+        edge_task.abort();
     }
 
     #[tokio::test]
