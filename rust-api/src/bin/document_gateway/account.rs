@@ -16,6 +16,7 @@ const ADMIN_STUCK_TRANSACTIONS: &str = "/transactions/admin/stuck";
 const TRANSACTION_ADMIN_EXPORT: &str = "/transactions/admin/export";
 const NOTIFICATION_LIST: &str = "/notifications/admin";
 const NOTIFICATION_READ_ALL: &str = "/notifications/admin/read-all";
+const NOTIFICATION_MARK_READ: &str = "/notifications/admin/{id}/read";
 const NOTIFICATION_DISMISS: &str = "/notifications/admin/{id}/dismiss";
 const DEPOSIT_ADMIN_ALL: &str = "/deposits/admin/all";
 const DEPOSIT_ADMIN_EXPORT: &str = "/deposits/admin/export";
@@ -251,6 +252,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(ADMIN_STUCK_TRANSACTIONS, M::GET),
         route(NOTIFICATION_LIST, M::GET),
         route(NOTIFICATION_READ_ALL, M::POST),
+        route(NOTIFICATION_MARK_READ, M::POST),
         route(NOTIFICATION_DISMISS, M::POST),
         route(DEPOSIT_LIST, M::GET),
         route(DEPOSIT_ADMIN_ALL, M::GET),
@@ -948,9 +950,10 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     let additional_permission = match route.path {
         "/articles" | "/articles/{slug}" => Some("manageSettings"),
         "/products" | "/products/{id}" => Some("manageProducts"),
-        "/dashboard/ops-snapshot" | NOTIFICATION_DISMISS | NOTIFICATION_READ_ALL => {
-            Some("viewDashboard")
-        }
+        "/dashboard/ops-snapshot"
+        | NOTIFICATION_DISMISS
+        | NOTIFICATION_READ_ALL
+        | NOTIFICATION_MARK_READ => Some("viewDashboard"),
         "/rewards/admin/all" => Some("manageProducts"),
         "/settings/admin/all" => Some("manageSettings"),
         "/points/stats" | "/points/settings" => Some("manageProducts"),
@@ -1000,6 +1003,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | "/dashboard/ops-snapshot"
                 | NOTIFICATION_DISMISS
                 | NOTIFICATION_READ_ALL
+                | NOTIFICATION_MARK_READ
                 | "/rewards/admin/all"
                 | "/settings/admin/all"
                 | "/system/status"
@@ -3498,6 +3502,105 @@ mod tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         assert_eq!(allowed.json::<Value>().await.unwrap()["updated"], 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+        edge_task.abort();
+    }
+
+    #[tokio::test]
+    async fn notification_mark_read_requires_dashboard_permission_and_forwards_context() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let audit_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let audit_seen = audit_calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v2/internal/auth/admit", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["method"], "POST");
+                assert_eq!(body["path"], "/notifications/admin/{id}/read");
+                let permission = if headers[header::AUTHORIZATION] == "Bearer dashboard" { "viewDashboard" } else { "manageProducts" };
+                Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+            }))
+            .route("/v2/notifications/admin/{id}/read", post(move |headers: HeaderMap, uri: axum::http::Uri, Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(uri.path(), "/v2/notifications/admin/notification-42/read");
+                    assert_eq!(uri.query(), Some("source=dashboard"));
+                    assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                    assert_eq!(headers["x-webtopup-session-id"], SID);
+                    assert_eq!(body["read"], true);
+                    Json(json!({"success":true,"read":true}))
+                }
+            }))
+            .route("/v2/internal/audit", post(move |Json(body): Json<Value>| {
+                let audit_seen = audit_seen.clone();
+                async move {
+                    audit_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(body["resource"], "notifications");
+                    assert_eq!(body["action"], "create");
+                    assert_eq!(body["path"], "/api/v2/notifications/admin/notification-42/read");
+                    assert_eq!(body["outcome"], "success");
+                    Json(json!({"id":1,"outcome":"success"}))
+                }
+            }));
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "notification-mark-read-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/notifications/admin/notification-42/read?source=dashboard");
+        let payload = json!({"read":true});
+        let anonymous = client
+            .post(&url)
+            .header("origin", "https://example.test")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let denied = client
+            .post(&url)
+            .header("origin", "https://example.test")
+            .bearer_auth("products")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let allowed = client
+            .post(&url)
+            .header("origin", "https://example.test")
+            .bearer_auth("dashboard")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(allowed.json::<Value>().await.unwrap()["read"], true);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
