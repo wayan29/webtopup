@@ -129,6 +129,7 @@ jobs:
           cargo test --locked --bin document_gateway admin_deposit_export_requires_view_deposits_and_bound_step_up
           cargo test --locked --bin document_gateway team_detail_requires_view_team_and_forwards_id_and_query
           cargo test --locked --bin document_gateway catalog_audit_requires_manage_products_and_forwards_limit
+          cargo test --locked --bin document_gateway product_type_admin_create_requires_manage_products_and_audits_product_type
           cargo test --locked --bin document_gateway team_admin_list_requires_team_access_and_forwards_search
           cargo test --locked --bin document_gateway all_team_login_logs_requires_manage_team_and_forwards_pagination
           cargo test --locked --bin document_gateway team_admin_audit_logs_requires_manage_team_and_forwards_query
