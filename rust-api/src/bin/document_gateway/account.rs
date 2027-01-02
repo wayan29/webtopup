@@ -57,6 +57,7 @@ const TEAM_AUDIT_LOGS: &str = "/teams/audit-logs";
 const TEAM_LOGIN_LOGS_ALL: &str = "/teams/login-logs/all";
 const TEAM_LOGIN_LOGS: &str = "/teams/{id}/login-logs";
 const VALIDATION_PRODUCTS: &str = "/validation-products";
+const VALIDATION_PRODUCT_DETAIL: &str = "/validation-products/{id}";
 const VALIDATION_TAXONOMY_CATEGORIES: &str = "/validation-products/taxonomy/categories";
 const VALIDATION_TAXONOMY_OPERATORS: &str = "/validation-products/taxonomy/operators";
 const VALIDATION_TAXONOMY_PRODUCT_TYPES: &str = "/validation-products/taxonomy/product-types";
@@ -302,6 +303,7 @@ pub(super) fn routes(mut router: Router<Config>) -> Router<Config> {
         route(TEAM_LOGIN_LOGS_ALL, M::GET),
         route(TEAM_LOGIN_LOGS, M::GET),
         route(VALIDATION_PRODUCTS, M::GET.or(M::POST)),
+        route(VALIDATION_PRODUCT_DETAIL, M::PUT),
         route(VALIDATION_TAXONOMY_CATEGORIES, M::GET),
         route(VALIDATION_TAXONOMY_OPERATORS, M::GET),
         route(VALIDATION_TAXONOMY_PRODUCT_TYPES, M::GET),
@@ -972,7 +974,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
     let additional_permission = match route.path {
         OPERATOR_DETAIL if method == Method::PUT => Some("manageProducts"),
         PRODUCT_TYPE_DETAIL if method == Method::PUT => Some("manageProducts"),
-        "/articles" | "/articles/{slug}" => Some("manageSettings"),
+        "/articles" | "/articles/{slug}" | VALIDATION_PRODUCT_DETAIL => Some("manageSettings"),
         "/products"
         | "/products/{id}"
         | CATEGORY_ADMIN_CREATE
@@ -1056,6 +1058,7 @@ async fn handle(config: Config, request: Request, route: Route) -> Response {
                 | PRODUCT_TYPE_ADMIN_SORT_ORDER
                 | PRODUCT_TYPE_DETAIL
                 | SLIDER_ADMIN_SORT_ORDER
+                | VALIDATION_PRODUCT_DETAIL
                 | VALIDATION_TAXONOMY_OPERATORS
                 | VENDOR_STATS
         )
@@ -4222,6 +4225,122 @@ mod tests {
             allowed.json::<Value>().await.unwrap()["item"]["id"],
             "synthetic-validation-product"
         );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        source_task.abort();
+        edge_task.abort();
+    }
+
+    #[tokio::test]
+    async fn validation_product_update_requires_manage_settings_and_audits_update() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let audit_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let audit_seen = audit_calls.clone();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v2/internal/auth/admit",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "PUT");
+                    assert_eq!(body["path"], "/validation-products/{id}");
+                    let permission = if headers[header::AUTHORIZATION] == "Bearer settings" {
+                        "manageSettings"
+                    } else {
+                        "viewProducts"
+                    };
+                    Json(json!({"user":{"id":ACTOR,"email":"staff@example.test","role":"cs","permissions":[permission]},"sessionId":SID,"admissionKind":"ordinary"}))
+                }),
+            )
+            .route(
+                "/v2/validation-products/{id}",
+                put(move |headers: HeaderMap, uri: axum::http::Uri, Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(uri.path(), "/v2/validation-products/product-42");
+                        assert_eq!(headers["x-webtopup-user-id"], ACTOR);
+                        assert_eq!(headers["x-webtopup-session-id"], SID);
+                        assert_eq!(body["version"], 1);
+                        assert_eq!(body["name"], "Synthetic updated validation product");
+                        Json(json!({"item":{"id":"product-42","name":"Synthetic updated validation product","version":2}}))
+                    }
+                }),
+            )
+            .route(
+                "/v2/internal/audit",
+                post(move |Json(body): Json<Value>| {
+                    let audit_seen = audit_seen.clone();
+                    async move {
+                        audit_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(body["resource"], "validation-products");
+                        assert_eq!(body["action"], "update");
+                        assert_eq!(body["path"], "/api/v2/validation-products/product-42");
+                        assert_eq!(body["outcome"], "success");
+                        Json(json!({"id":1,"outcome":"success"}))
+                    }
+                }),
+            );
+        let source_task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+        let config = Config(Arc::new(Settings {
+            upstream: Upstream::new(&origin, "fixture-secret-only-for-local-tests").unwrap(),
+            origins: vec!["https://example.test".into()],
+            limiter: limit::Limiter::new(
+                "redis://127.0.0.1:1",
+                "validation-product-update-test".into(),
+                50,
+            )
+            .unwrap(),
+            secure: true,
+            trust_local_proxy: false,
+            step_up_key: jsonwebtoken::DecodingKey::from_secret(KEY),
+        }));
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", edge.local_addr().unwrap());
+        let edge_task = tokio::spawn(async move {
+            axum::serve(
+                edge,
+                super::super::router(config).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{base}/validation-products/product-42");
+        let payload = json!({"version":1,"name":"Synthetic updated validation product"});
+
+        let anonymous = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let denied = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("viewer")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let allowed = client
+            .put(&url)
+            .header(header::ORIGIN, "https://example.test")
+            .bearer_auth("settings")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(allowed.json::<Value>().await.unwrap()["item"]["version"], 2);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(audit_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         source_task.abort();
